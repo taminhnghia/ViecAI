@@ -1,0 +1,306 @@
+import { AIJobRecommendation, CVDocument, Job, TalentProfile } from '../types';
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Yêu cầu AI thất bại (HTTP ${res.status})`);
+  }
+  return data as T;
+}
+
+export interface MatchAnalysisResult {
+  score: number;
+  verdict: string;
+  reasons: string[];
+  missingSkills: string[];
+  advice: string;
+}
+
+export async function analyzeCandidateJobMatch(
+  candidateProfile: {
+    roleTitle?: string;
+    headline?: string;
+    experienceYears?: number;
+    skills?: string[];
+    summary?: string;
+  },
+  job: Job
+): Promise<MatchAnalysisResult> {
+  return postJson<MatchAnalysisResult>('/api/ai/match-candidate', {
+    candidateProfile,
+    job,
+  });
+}
+
+export async function getAIJobRecommendations(
+  profile: {
+    headline?: string;
+    skills?: string[];
+    location?: string;
+    experienceYears?: number;
+    desiredSalary?: string;
+  },
+  jobs: Job[]
+): Promise<{ recommendations: AIJobRecommendation[] }> {
+  return postJson<{ recommendations: AIJobRecommendation[] }>('/api/ai/recommend-jobs', {
+    profile,
+    jobs,
+  });
+}
+
+export interface EnhancedCVResult {
+  improvedSummary: string;
+  suggestedSkills: string[];
+  improvedExperiences: {
+    company: string;
+    role: string;
+    period: string;
+    highlights: string;
+  }[];
+  atsScore: number;
+  feedback: string;
+}
+
+export async function enhanceCVWithAI(
+  cv: Partial<CVDocument>,
+  targetRole: string
+): Promise<EnhancedCVResult> {
+  return postJson<EnhancedCVResult>('/api/ai/enhance-cv', { cv, targetRole });
+}
+
+export interface ParsedCVResult {
+  fullName: string;
+  roleTitle: string;
+  email: string;
+  phone: string;
+  location: string;
+  summary: string;
+  skills: string[];
+  experiences: {
+    company: string;
+    role: string;
+    period: string;
+    highlights: string;
+  }[];
+  education: {
+    school: string;
+    degree: string;
+    period: string;
+  }[];
+  projects: {
+    name: string;
+    role: string;
+    impact: string;
+  }[];
+  atsScore: number;
+  aiFeedback: string;
+}
+
+export async function parseCVFile(payload: {
+  fileName: string;
+  mimeType: string;
+  base64Data?: string;
+  rawText?: string;
+}): Promise<ParsedCVResult> {
+  return postJson<ParsedCVResult>('/api/ai/parse-cv', payload);
+}
+
+export async function sendCareerAdvisorMessage(
+  messages: { role: 'user' | 'assistant'; text: string }[],
+  userContext: string
+): Promise<{ reply: string }> {
+  return postJson<{ reply: string }>('/api/ai/career-chat', {
+    messages,
+    userContext,
+  });
+}
+
+export interface InterviewEvaluationResult {
+  score: number;
+  levelBadge: string;
+  summaryFeedback: string;
+  strengths: string[];
+  improvements: string[];
+  sampleBetterAnswer: string;
+}
+
+export async function evaluateMockInterview(payload: {
+  role: string;
+  question: string;
+  answerTranscript: string;
+  durationSeconds: number;
+}): Promise<InterviewEvaluationResult> {
+  return postJson<InterviewEvaluationResult>('/api/ai/evaluate-interview', payload);
+}
+
+export interface GeneratedJDResult {
+  description: string;
+  requirements: string[];
+  benefits: string[];
+  skills: string[];
+}
+
+export async function generateJobDescriptionWithAI(payload: {
+  title: string;
+  companyName: string;
+  level: string;
+  salaryLabel: string;
+  location: string;
+}): Promise<GeneratedJDResult> {
+  return postJson<GeneratedJDResult>('/api/ai/generate-jd', payload);
+}
+
+export interface SalaryNegotiationResult {
+  marketAssessment: string;
+  recommendedAskGross: string;
+  negotiationScript: string;
+  tactics: string[];
+}
+
+export async function negotiateSalaryWithAI(payload: {
+  role: string;
+  experienceYears: number;
+  city: string;
+  currentGross: number;
+  offeredGross: number;
+  skills: string;
+}): Promise<SalaryNegotiationResult> {
+  return postJson<SalaryNegotiationResult>('/api/ai/negotiate-salary', payload);
+}
+
+export interface CareerRoadmapResult {
+  readinessScore: number;
+  missingSkills: string[];
+  estimatedMonths: number;
+  phases: {
+    title: string;
+    duration: string;
+    focus: string;
+    deliverable: string;
+  }[];
+  salaryUpside: string;
+}
+
+export async function generateCareerRoadmap(payload: {
+  currentRole: string;
+  targetRole: string;
+  currentSkills: string[];
+  experienceYears: number;
+}): Promise<CareerRoadmapResult> {
+  return postJson<CareerRoadmapResult>('/api/ai/career-roadmap', payload);
+}
+
+export interface HeadhuntSearchResult {
+  summary: string;
+  matches: {
+    talentId: string;
+    matchScore: number;
+    reason: string;
+  }[];
+}
+
+export async function headhuntTalentSearch(
+  query: string,
+  talents: TalentProfile[]
+): Promise<HeadhuntSearchResult> {
+  return postJson<HeadhuntSearchResult>('/api/ai/headhunt-search', {
+    query,
+    talents: talents.map((t) => ({
+      id: t.id,
+      roleTitle: t.roleTitle,
+      location: t.location,
+      experienceYears: t.experienceYears,
+      expectedSalary: t.expectedSalary,
+      skills: t.skills,
+      summary: t.summary,
+    })),
+  });
+}
+
+export interface TailoredCVResult {
+  atsScore: number;
+  missingKeywords: string[];
+  tailoredSummary: string;
+  bulletSuggestions: string[];
+  coverLetter: string;
+  hrIntroMessage: string;
+}
+
+export async function tailorCVForJob(
+  cv: Partial<CVDocument> | { fullName?: string; roleTitle?: string; summary?: string; skills?: string[] },
+  job: Job
+): Promise<TailoredCVResult> {
+  return postJson<TailoredCVResult>('/api/ai/tailor-cv', { cv, job });
+}
+
+export interface ContractReviewResult {
+  safetyScore: number;
+  overallVerdict: string;
+  redFlags: {
+    clause: string;
+    risk: string;
+    lawReference: string;
+    suggestion: string;
+  }[];
+  positivePoints: string[];
+  negotiationChecklist: string[];
+}
+
+export async function reviewLaborContractWithAI(payload: {
+  contractText: string;
+  role: string;
+  grossSalaryM: number;
+}): Promise<ContractReviewResult> {
+  return postJson<ContractReviewResult>('/api/ai/review-contract', payload);
+}
+
+export interface CompanyInterviewCoachResult {
+  interviewerPersona: string;
+  openingRemark: string;
+  questions: {
+    question: string;
+    focusArea: string;
+    weakSpotTarget: string;
+    hint: string;
+  }[];
+}
+
+export async function generateCompanyInterviewCoach(payload: {
+  companyName: string;
+  jobTitle: string;
+  jobSkills: string[];
+  candidateSummary: string;
+  candidateSkills: string[];
+}): Promise<CompanyInterviewCoachResult> {
+  return postJson<CompanyInterviewCoachResult>('/api/ai/company-interview-coach', payload);
+}
+
+export interface HRCopilotScreenResult {
+  recommendation: string;
+  score: number;
+  strengths: string[];
+  risks: string[];
+  customInterviewQuestions: string[];
+  politeRejectionDraft: string;
+}
+
+export async function runHRCopilotScreen(payload: {
+  application: {
+    candidateName: string;
+    jobTitle: string;
+    companyName: string;
+    cvSummary?: string;
+    candidateSkills?: string[];
+    coverLetter?: string;
+    aiMatchScore: number;
+  };
+  job?: Partial<Job>;
+}): Promise<HRCopilotScreenResult> {
+  return postJson<HRCopilotScreenResult>('/api/ai/hr-copilot-screen', payload);
+}
+

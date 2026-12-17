@@ -1,0 +1,6 @@
+{
+  "name": "ViecAI - Nền tảng Tuyển dụng & Việc làm AI Việt Nam",
+  "description": "Cổng tuyển dụng việc làm thông minh tích hợp AI lọc hồ sơ, gợi ý việc làm, tạo CV chuyên nghiệp, phỏng vấn thử video, gian hàng doanh nghiệp, chat trực tiếp và Admin CMS phân quyền.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

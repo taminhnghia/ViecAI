@@ -1,0 +1,1643 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  MapPin,
+  SlidersHorizontal,
+  Sparkles,
+  ArrowUpRight,
+  MessageSquare,
+  CheckCircle2,
+  X,
+  Loader2,
+  Bell,
+  FileText,
+  Briefcase,
+  Building2,
+  Columns2,
+  LayoutGrid,
+  Scale,
+  ShieldCheck,
+  Clock,
+  TrendingUp,
+  Video,
+  Wand2,
+  Copy,
+  AlertTriangle,
+  Command,
+  BadgeCheck,
+  Star,
+} from 'lucide-react';
+import {
+  AIJobRecommendation,
+  ApplicationRecord,
+  CVDocument,
+  Company,
+  InterviewSchedule,
+  Job,
+  JobSearchFilterPreset,
+  UserProfile,
+} from '../types';
+import {
+  GENERATED_IMAGES,
+  JOB_CATEGORIES,
+  JOB_LEVELS,
+  VIETNAM_LOCATIONS,
+} from '../data/seedData';
+import {
+  MatchAnalysisResult,
+  TailoredCVResult,
+  analyzeCandidateJobMatch,
+  getAIJobRecommendations,
+  tailorCVForJob,
+} from '../services/aiService';
+import { SafeImage } from './SafeImage';
+
+interface JobsPortalViewProps {
+  jobs: Job[];
+  companies: Company[];
+  userProfile: UserProfile | null;
+  userCVs: CVDocument[];
+  candidateApplications: ApplicationRecord[];
+  candidateInterviews: InterviewSchedule[];
+  appliedJobIds: Set<string>;
+  externalFilterPreset?: JobSearchFilterPreset | null;
+  onConsumeFilterPreset?: () => void;
+  onOpenCommandPalette: () => void;
+  onRequireAuth: () => void;
+  onOpenAlerts: () => void;
+  onApplyJob: (
+    job: Job,
+    payload: {
+      cvTitle: string;
+      cvSummary: string;
+      candidateSkills: string[];
+      coverLetter: string;
+      aiMatchScore: number;
+      aiMatchReasons: string[];
+      aiMissingSkills: string[];
+    }
+  ) => Promise<void>;
+  onStartChat: (job: Job) => Promise<void>;
+  onInspectCompany: (companyId: string) => void;
+  onGoToCVBuilder: () => void;
+  onPracticeJobInterview: (job: Job) => void;
+  onOpenSkillPassport: () => void;
+}
+
+const WORK_MODE_LABELS: Record<Job['workMode'], string> = {
+  onsite: 'Tại văn phòng',
+  hybrid: 'Hybrid linh hoạt',
+  remote: 'Làm từ xa (Remote)',
+};
+
+// Quick accurate Vietnam Gross -> Net estimate (Region I, 0 dependents) in million VND
+function estimateNetMillionVnd(grossMillion: number): number {
+  const gross = grossMillion * 1_000_000;
+  const bhxhBase = Math.min(gross, 46_800_000);
+  const bhtnBase = Math.min(gross, 99_200_000);
+  const insurance = bhxhBase * 0.095 + bhtnBase * 0.01;
+  const beforeTax = Math.max(0, gross - insurance);
+  const taxable = Math.max(0, beforeTax - 11_000_000);
+  const brackets: [number, number][] = [
+    [5_000_000, 0.05],
+    [10_000_000, 0.1],
+    [18_000_000, 0.15],
+    [32_000_000, 0.2],
+    [52_000_000, 0.25],
+    [80_000_000, 0.3],
+    [Infinity, 0.35],
+  ];
+  let pit = 0;
+  let prev = 0;
+  for (const [cap, rate] of brackets) {
+    if (taxable <= prev) break;
+    pit += (Math.min(taxable, cap) - prev) * rate;
+    prev = cap;
+  }
+  return Math.round(((beforeTax - pit) / 1_000_000) * 10) / 10;
+}
+
+function getJobTransparency(job: Job) {
+  const responseRate = job.responseRatePct ?? 90;
+  const avgHours = job.avgResponseHours ?? 18;
+  const postedDays = job.postedDaysAgo ?? 4;
+  const marketDelta = job.marketSalaryDeltaPct ?? 8;
+  const isGhostRisk = postedDays >= 30 || responseRate < 60;
+  const estNetMin = estimateNetMillionVnd(job.salaryMin);
+  const estNetMax = estimateNetMillionVnd(job.salaryMax);
+  return {
+    responseRate,
+    avgHours,
+    postedDays,
+    marketDelta,
+    isGhostRisk,
+    estNetLabel: `${estNetMin}–${estNetMax} Tr Net`,
+  };
+}
+
+export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
+  jobs,
+  companies,
+  userProfile,
+  userCVs,
+  candidateApplications,
+  candidateInterviews,
+  appliedJobIds,
+  externalFilterPreset,
+  onConsumeFilterPreset,
+  onOpenCommandPalette,
+  onRequireAuth,
+  onOpenAlerts,
+  onApplyJob,
+  onStartChat,
+  onInspectCompany,
+  onGoToCVBuilder,
+  onPracticeJobInterview,
+  onOpenSkillPassport,
+}) => {
+  const [keyword, setKeyword] = useState('');
+  const [location, setLocation] = useState('Tất cả địa điểm');
+  const [category, setCategory] = useState('Tất cả ngành nghề');
+  const [level, setLevel] = useState('Tất cả cấp bậc');
+  const [workMode, setWorkMode] = useState<'all' | Job['workMode']>('all');
+  const [minSalary, setMinSalary] = useState<number>(0);
+  const [onlyUrgent, setOnlyUrgent] = useState(false);
+  const [onlyHighResponse, setOnlyHighResponse] = useState(false);
+  const [sortBy, setSortBy] = useState<'newest' | 'salary' | 'ai' | 'response'>('newest');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [layoutMode, setLayoutMode] = useState<'split' | 'grid'>('split');
+
+  // AI Recommendations state
+  const [aiRecs, setAiRecs] = useState<Record<string, AIJobRecommendation>>({});
+  const [loadingRecs, setLoadingRecs] = useState(false);
+  const [recError, setRecError] = useState<string | null>(null);
+
+  // Split-pane active job + Mobile modal detail
+  const [activeJobId, setActiveJobId] = useState<string>('');
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+
+  // Match Analysis & 1-Click JD-to-CV Tailoring
+  const [matchResult, setMatchResult] = useState<MatchAnalysisResult | null>(null);
+  const [analyzingMatch, setAnalyzingMatch] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
+
+  const [tailorResult, setTailorResult] = useState<TailoredCVResult | null>(null);
+  const [tailoring, setTailoring] = useState(false);
+  const [tailorError, setTailorError] = useState<string | null>(null);
+  const [copiedHrMsg, setCopiedHrMsg] = useState(false);
+
+  // Quick Apply form
+  const [selectedCvId, setSelectedCvId] = useState<string>('');
+  const [coverLetter, setCoverLetter] = useState('');
+  const [submittingApp, setSubmittingApp] = useState(false);
+  const [applySuccessJobId, setApplySuccessJobId] = useState<string | null>(null);
+
+  // Side-by-Side Job Comparator (up to 3 jobs)
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  const activeJobs = useMemo(
+    () => jobs.filter((j) => j.status === 'active'),
+    [jobs]
+  );
+
+  // Consume Command Palette natural-language presets
+  useEffect(() => {
+    if (!externalFilterPreset) return;
+    if (externalFilterPreset.keyword !== undefined) setKeyword(externalFilterPreset.keyword);
+    if (externalFilterPreset.location) setLocation(externalFilterPreset.location);
+    if (externalFilterPreset.workMode) setWorkMode(externalFilterPreset.workMode);
+    if (externalFilterPreset.minSalary !== undefined) setMinSalary(externalFilterPreset.minSalary);
+    if (externalFilterPreset.onlyUrgent !== undefined) setOnlyUrgent(externalFilterPreset.onlyUrgent);
+    if (externalFilterPreset.selectedJobId) {
+      setActiveJobId(externalFilterPreset.selectedJobId);
+      setLayoutMode('split');
+    }
+    const el = document.getElementById('job-feed');
+    if (el) el.scrollIntoView({ behavior: 'smooth' });
+    onConsumeFilterPreset?.();
+  }, [externalFilterPreset, onConsumeFilterPreset]);
+
+  const filteredJobs = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    const list = activeJobs.filter((job) => {
+      if (q) {
+        const hay = `${job.title} ${job.companyName} ${job.category} ${(job.skills || []).join(' ')} ${job.location} ${job.district || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (location !== 'Tất cả địa điểm' && !job.location.toLowerCase().includes(location.toLowerCase())) {
+        return false;
+      }
+      if (category !== 'Tất cả ngành nghề' && job.category !== category) {
+        return false;
+      }
+      if (level !== 'Tất cả cấp bậc' && job.level !== level) {
+        return false;
+      }
+      if (workMode !== 'all' && job.workMode !== workMode) {
+        return false;
+      }
+      if (minSalary > 0 && job.salaryMax < minSalary) {
+        return false;
+      }
+      if (onlyUrgent && !job.isUrgent) {
+        return false;
+      }
+      if (onlyHighResponse && (job.responseRatePct ?? 90) < 90) {
+        return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'salary') return b.salaryMax - a.salaryMax;
+      if (sortBy === 'response') return (b.responseRatePct ?? 90) - (a.responseRatePct ?? 90);
+      if (sortBy === 'ai') {
+        const scoreA = aiRecs[a.id]?.matchScore ?? 0;
+        const scoreB = aiRecs[b.id]?.matchScore ?? 0;
+        return scoreB - scoreA;
+      }
+      return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
+    });
+  }, [activeJobs, keyword, location, category, level, workMode, minSalary, onlyUrgent, onlyHighResponse, sortBy, aiRecs]);
+
+  const selectedJob = useMemo(() => {
+    if (!filteredJobs.length) return null;
+    return filteredJobs.find((j) => j.id === activeJobId) || filteredJobs[0];
+  }, [filteredJobs, activeJobId]);
+
+  useEffect(() => {
+    if (!selectedCvId && userCVs[0]?.id) {
+      setSelectedCvId(userCVs[0].id);
+    }
+  }, [userCVs, selectedCvId]);
+
+  const selectJobForReading = (job: Job, openMobileSheet = false) => {
+    if (selectedJob?.id !== job.id) {
+      setActiveJobId(job.id);
+      setMatchResult(null);
+      setMatchError(null);
+      setTailorResult(null);
+      setTailorError(null);
+      setApplySuccessJobId(null);
+      setCoverLetter('');
+    }
+    if (openMobileSheet) setMobileDetailOpen(true);
+  };
+
+  const toggleCompareJob = (jobId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCompareIds((prev) => {
+      if (prev.includes(jobId)) return prev.filter((id) => id !== jobId);
+      if (prev.length >= 3) return [...prev.slice(1), jobId];
+      return [...prev, jobId];
+    });
+  };
+
+  const comparedJobs = useMemo(
+    () => compareIds.map((id) => activeJobs.find((j) => j.id === id)).filter(Boolean) as Job[],
+    [compareIds, activeJobs]
+  );
+
+  const handleRunAIRecommendations = async () => {
+    setRecError(null);
+    setLoadingRecs(true);
+    try {
+      const activeCV = userCVs[0];
+      const profilePayload = {
+        headline: userProfile?.headline || activeCV?.roleTitle || keyword || 'Kỹ sư Phần mềm & Sản phẩm số',
+        skills:
+          userProfile?.skills && userProfile.skills.length > 0
+            ? userProfile.skills
+            : activeCV?.skills || ['React', 'TypeScript', 'SQL', 'Product'],
+        location: userProfile?.location || (location !== 'Tất cả địa điểm' ? location : 'TP. Hồ Chí Minh'),
+        experienceYears: userProfile?.experienceYears ?? 3,
+        desiredSalary: userProfile?.desiredSalary || '30 - 50 triệu VNĐ',
+      };
+
+      const { recommendations } = await getAIJobRecommendations(profilePayload, activeJobs);
+      const map: Record<string, AIJobRecommendation> = {};
+      for (const rec of recommendations || []) {
+        map[rec.jobId] = rec;
+      }
+      setAiRecs(map);
+      setSortBy('ai');
+    } catch (err) {
+      setRecError(err instanceof Error ? err.message : 'Không thể phân tích gợi ý việc làm AI.');
+    } finally {
+      setLoadingRecs(false);
+    }
+  };
+
+  const handleAnalyzeMatch = async (job: Job) => {
+    setAnalyzingMatch(true);
+    setMatchError(null);
+    try {
+      const chosenCv = userCVs.find((c) => c.id === selectedCvId) || userCVs[0];
+      const candidateData = {
+        roleTitle: chosenCv?.roleTitle || userProfile?.headline || 'Ứng viên chuyên nghiệp',
+        headline: userProfile?.headline || chosenCv?.roleTitle || '',
+        experienceYears: userProfile?.experienceYears ?? 2,
+        skills: chosenCv?.skills?.length ? chosenCv.skills : userProfile?.skills || ['React', 'TypeScript', 'SQL'],
+        summary:
+          chosenCv?.summary ||
+          `Ứng viên tại ${userProfile?.location || 'Việt Nam'}, định hướng ${userProfile?.headline || job.category}.`,
+      };
+      const result = await analyzeCandidateJobMatch(candidateData, job);
+      setMatchResult(result);
+    } catch (err) {
+      setMatchError(err instanceof Error ? err.message : 'Không thể chấm điểm hồ sơ AI.');
+    } finally {
+      setAnalyzingMatch(false);
+    }
+  };
+
+  const handleTailorCV = async (job: Job) => {
+    setTailoring(true);
+    setTailorError(null);
+    try {
+      const chosenCv = userCVs.find((c) => c.id === selectedCvId) || userCVs[0];
+      const cvPayload = chosenCv || {
+        fullName: userProfile?.displayName || 'Ứng viên ViecAI',
+        roleTitle: userProfile?.headline || job.title,
+        summary: `Ứng viên có ${userProfile?.experienceYears ?? 3} năm kinh nghiệm trong lĩnh vực ${job.category}, tập trung vào hiệu quả sản phẩm và tăng trưởng thực tế.`,
+        skills: userProfile?.skills?.length ? userProfile.skills : job.skills.slice(0, 3),
+      };
+      const res = await tailorCVForJob(cvPayload, job);
+      setTailorResult(res);
+    } catch (err) {
+      setTailorError(err instanceof Error ? err.message : 'Không thể may đo CV theo JD bằng AI.');
+    } finally {
+      setTailoring(false);
+    }
+  };
+
+  const handleSubmitApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedJob) return;
+    if (!userProfile) {
+      onRequireAuth();
+      return;
+    }
+    setSubmittingApp(true);
+    try {
+      const chosenCv = userCVs.find((c) => c.id === selectedCvId);
+      const skills = chosenCv?.skills?.length ? chosenCv.skills : userProfile.skills || [];
+      const recScore = aiRecs[selectedJob.id]?.matchScore;
+      const computedScore = matchResult?.score ?? tailorResult?.atsScore ?? recScore ?? 82;
+
+      await onApplyJob(selectedJob, {
+        cvTitle: chosenCv?.title || `Hồ sơ nhanh - ${userProfile.displayName}`,
+        cvSummary:
+          tailorResult?.tailoredSummary ||
+          chosenCv?.summary ||
+          userProfile.headline ||
+          'Ứng tuyển trực tiếp qua ViecAI',
+        candidateSkills: skills.slice(0, 20),
+        coverLetter: coverLetter.trim().slice(0, 2500),
+        aiMatchScore: Math.max(0, Math.min(100, Math.round(computedScore))),
+        aiMatchReasons:
+          matchResult?.reasons?.slice(0, 6) ||
+          (aiRecs[selectedJob.id]?.reason ? [aiRecs[selectedJob.id].reason] : ['Hồ sơ phù hợp với yêu cầu vị trí']),
+        aiMissingSkills:
+          matchResult?.missingSkills?.slice(0, 6) || tailorResult?.missingKeywords?.slice(0, 6) || [],
+      });
+      setApplySuccessJobId(selectedJob.id);
+    } catch (err) {
+      setMatchError(err instanceof Error ? err.message : 'Không thể gửi đơn ứng tuyển.');
+    } finally {
+      setSubmittingApp(false);
+    }
+  };
+
+  const resetFilters = () => {
+    setKeyword('');
+    setLocation('Tất cả địa điểm');
+    setCategory('Tất cả ngành nghề');
+    setLevel('Tất cả cấp bậc');
+    setWorkMode('all');
+    setMinSalary(0);
+    setOnlyUrgent(false);
+    setOnlyHighResponse(false);
+  };
+
+  const topMatchedJob = useMemo(() => {
+    const entries = Object.values(aiRecs) as AIJobRecommendation[];
+    if (entries.length > 0) {
+      const best = entries.sort((a, b) => b.matchScore - a.matchScore)[0];
+      const found = activeJobs.find((j) => j.id === best.jobId);
+      if (found) return { job: found, score: best.matchScore };
+    }
+    return activeJobs[0] ? { job: activeJobs[0], score: 92 } : null;
+  }, [aiRecs, activeJobs]);
+
+  // Reusable Job Detail Reader (used in desktop right split-pane & mobile drawer)
+  const renderJobReaderPanel = (job: Job, inModal = false) => {
+    const meta = getJobTransparency(job);
+    const isApplied = appliedJobIds.has(job.id) || applySuccessJobId === job.id;
+    return (
+      <div className={`space-y-6 ${inModal ? '' : ''}`}>
+        {/* Sticky-feel Header Block */}
+        <div className="space-y-3 pb-5 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <button
+                  type="button"
+                  onClick={() => onInspectCompany(job.companyId)}
+                  className="inline-flex items-center gap-1 font-semibold text-slate-800 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                  {job.companyName}
+                </button>
+                {job.taxVerifiedCompany !== false && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Đã xác thực MST
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>{job.district || job.location}</span>
+              </div>
+              <h3 className="text-xl font-extrabold text-slate-950 dark:text-white leading-snug tracking-tight">
+                {job.title}
+              </h3>
+            </div>
+            {inModal && (
+              <button
+                type="button"
+                onClick={() => setMobileDetailOpen(false)}
+                aria-label="Đóng chi tiết"
+                className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          {/* Zero-BS Salary Truth & Anti-Ghosting Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+            <div className="p-3 bg-slate-50/90 dark:bg-[#090E1A] rounded-xl border border-slate-200/80 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Lương Gross</div>
+              <div className="text-sm font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400 mt-0.5">
+                {job.salaryMin}–{job.salaryMax} Tr
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                ≈ {meta.estNetLabel}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-50/90 dark:bg-[#090E1A] rounded-xl border border-slate-200/80 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">So với thị trường VN</div>
+              <div className="text-sm font-bold font-mono tabular-nums text-slate-950 dark:text-white mt-0.5 flex items-center gap-1">
+                <TrendingUp className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                {meta.marketDelta >= 0 ? `+${meta.marketDelta}%` : `${meta.marketDelta}%`}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {meta.marketDelta >= 10 ? 'Cao hơn mặt bằng' : 'Đúng chuẩn thị trường'}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-50/90 dark:bg-[#090E1A] rounded-xl border border-slate-200/80 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Tỷ lệ HR phản hồi</div>
+              <div className="text-sm font-bold font-mono tabular-nums text-slate-950 dark:text-white mt-0.5">
+                {meta.responseRate}% · ~{meta.avgHours}h
+              </div>
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                {meta.isGhostRisk ? 'Cần lưu ý tốc độ' : 'Cam kết không bơ CV'}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-50/90 dark:bg-[#090E1A] rounded-xl border border-slate-200/80 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Độ tươi & Cạnh tranh</div>
+              <div className="text-sm font-bold font-mono tabular-nums text-slate-950 dark:text-white mt-0.5">
+                {meta.postedDays} ngày trước
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {job.applicantsCount ?? 18} ứng viên đã nộp
+              </div>
+            </div>
+          </div>
+
+          {meta.isGhostRisk && (
+            <div className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-xl px-3.5 py-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Cảnh báo tin cũ hoặc phản hồi chậm — nên nhắn tin hỏi trực tiếp HR trước khi nộp.</span>
+            </div>
+          )}
+
+          {/* Fast Action Bar */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => handleTailorCV(job)}
+              disabled={tailoring}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#090E1A] dark:bg-blue-600 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer shadow-xs"
+            >
+              {tailoring ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5 text-amber-400 dark:text-white" />}
+              {tailoring ? 'AI đang may đo CV...' : 'May đo CV 1-chạm cho job này'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleAnalyzeMatch(job)}
+              disabled={analyzingMatch}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:border-blue-600 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {analyzingMatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />}
+              Chấm điểm tương thích AI
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onPracticeJobInterview(job)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:border-blue-600 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Video className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+              Luyện phỏng vấn đúng JD
+            </button>
+
+            <button
+              type="button"
+              onClick={() => (userProfile ? onStartChat(job) : onRequireAuth())}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:border-blue-600 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Chat HR
+            </button>
+          </div>
+        </div>
+
+        {/* 1-Click AI JD-to-CV Tailoring Result Panel */}
+        {tailorError && (
+          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl px-3.5 py-2.5">
+            {tailorError}
+          </p>
+        )}
+
+        {tailorResult && (
+          <div className="bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/90 dark:border-blue-800/80 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-blue-950 dark:text-blue-200">
+                  Kết quả May đo CV & Kiểm tra ATS cho {job.companyName}
+                </div>
+                <div className="text-[11px] text-blue-800/90 dark:text-blue-400">
+                  Bấm 1 chạm để điền Cover Letter vào đơn nộp hoặc chép lời nhắn gửi HR
+                </div>
+              </div>
+              <div className="text-right">
+                <span className="text-xl font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                  ATS {tailorResult.atsScore}/100
+                </span>
+              </div>
+            </div>
+
+            {tailorResult.missingKeywords?.length > 0 && (
+              <div className="text-xs">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">Từ khóa JD cần bổ sung vào CV: </span>
+                <span className="text-slate-700 dark:text-slate-300">
+                  {tailorResult.missingKeywords.join(' · ')}
+                </span>
+              </div>
+            )}
+
+            <div className="text-xs space-y-1">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">Tóm tắt CV gợi ý khớp JD</div>
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed bg-white dark:bg-[#090E1A] border border-blue-200/70 dark:border-slate-800 rounded-xl p-3">
+                {tailorResult.tailoredSummary}
+              </p>
+            </div>
+
+            {tailorResult.bulletSuggestions?.length > 0 && (
+              <div className="text-xs space-y-1.5">
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  3 gạch đầu dòng kinh nghiệm định lượng nên thêm
+                </div>
+                <ul className="list-disc pl-4 space-y-1 text-slate-700 dark:text-slate-300">
+                  {tailorResult.bulletSuggestions.map((b, idx) => (
+                    <li key={idx}>{b}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-blue-200/80 dark:border-blue-800/80">
+              <button
+                type="button"
+                onClick={() => {
+                  setCoverLetter(tailorResult.coverLetter);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Điền Cover Letter vào đơn ứng tuyển
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(tailorResult.hrIntroMessage);
+                  setCopiedHrMsg(true);
+                  window.setTimeout(() => setCopiedHrMsg(false), 2500);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:border-blue-600 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {copiedHrMsg ? 'Đã chép tin nhắn gửi HR' : 'Chép tin nhắn mở đầu gửi HR'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* AI Match Result Panel */}
+        {matchError && (
+          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
+            {matchError}
+          </p>
+        )}
+
+        {matchResult && (
+          <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-3">
+            <div className="flex items-baseline gap-3">
+              <span className="text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                {matchResult.score}%
+              </span>
+              <span className="text-sm font-semibold text-slate-900 dark:text-white">{matchResult.verdict}</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-800 dark:text-slate-200">Điểm mạnh phù hợp</div>
+                <ul className="space-y-1 text-slate-600 dark:text-slate-300 list-disc pl-4">
+                  {matchResult.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-800 dark:text-slate-200">Kỹ năng cần bổ sung</div>
+                {matchResult.missingSkills.length > 0 ? (
+                  <ul className="space-y-1 text-slate-600 dark:text-slate-300 list-disc pl-4">
+                    {matchResult.missingSkills.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-emerald-700 dark:text-emerald-400">Đáp ứng đầy đủ kỹ năng cốt lõi.</p>
+                )}
+              </div>
+            </div>
+            <p className="text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3">
+              <span className="font-semibold">Lời khuyên AI: </span>
+              {matchResult.advice}
+            </p>
+          </div>
+        )}
+
+        {/* Full Job Description */}
+        <div className="space-y-4 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+          <div>
+            <h4 className="font-bold text-slate-900 dark:text-white mb-1.5">Mô tả công việc</h4>
+            <p className="whitespace-pre-line">{job.description}</p>
+          </div>
+          {job.requirements?.length > 0 && (
+            <div>
+              <h4 className="font-bold text-slate-900 dark:text-white mb-1.5">Yêu cầu ứng viên</h4>
+              <ul className="list-disc pl-5 space-y-1">
+                {job.requirements.map((req, idx) => (
+                  <li key={idx}>{req}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {job.benefits?.length > 0 && (
+            <div>
+              <h4 className="font-bold text-slate-900 dark:text-white mb-1.5">Quyền lợi & Phúc lợi</h4>
+              <ul className="list-disc pl-5 space-y-1">
+                {job.benefits.map((b, idx) => (
+                  <li key={idx}>{b}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="text-xs text-slate-500 dark:text-slate-400 pt-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">Kỹ năng trọng tâm: </span>
+            {(job.skills || []).join(' · ')}
+          </div>
+        </div>
+
+        {/* Inline Fast Apply Box */}
+        <div className="pt-5 border-t border-slate-200/80 dark:border-slate-800">
+          {isApplied ? (
+            <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                <div>
+                  <div className="text-sm font-bold text-emerald-950 dark:text-emerald-200">
+                    Đã gửi hồ sơ ứng tuyển thành công
+                  </div>
+                  <div className="text-xs text-emerald-800 dark:text-emerald-400">
+                    HR dự kiến phản hồi trong ~{meta.avgHours} giờ · Theo dõi tiến độ tại bảng Kanban.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onStartChat(job)}
+                className="px-4 py-2 bg-blue-700 text-white text-xs font-semibold rounded-xl hover:bg-blue-800 whitespace-nowrap cursor-pointer"
+              >
+                Nhắn tin cho HR
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitApplication} className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-950 dark:text-white">Ứng tuyển nhanh 1 chạm</h4>
+                <button
+                  type="button"
+                  onClick={onGoToCVBuilder}
+                  className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  + Chỉnh sửa / Quét CV AI
+                </button>
+              </div>
+              <select
+                value={selectedCvId}
+                onChange={(e) => setSelectedCvId(e.target.value)}
+                aria-label="Chọn CV đính kèm"
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+              >
+                {userCVs.map((cv) => (
+                  <option key={cv.id} value={cv.id}>
+                    {cv.title} (ATS {cv.atsScore}/100)
+                  </option>
+                ))}
+                <option value="quick_profile">
+                  Hồ sơ ViecAI trực tuyến ({userProfile?.displayName || 'Đăng nhập để nộp'})
+                </option>
+              </select>
+              <textarea
+                rows={3}
+                value={coverLetter}
+                onChange={(e) => setCoverLetter(e.target.value)}
+                maxLength={2500}
+                placeholder="Thư giới thiệu ngắn gửi HR (hoặc bấm nút 'May đo CV 1-chạm' ở trên để AI tự soạn)..."
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+              />
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="submit"
+                  disabled={submittingApp}
+                  className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-semibold rounded-xl disabled:opacity-60 transition-colors cursor-pointer shadow-sm"
+                >
+                  {submittingApp
+                    ? 'Đang gửi hồ sơ...'
+                    : userProfile
+                      ? 'Xác nhận ứng tuyển ngay'
+                      : 'Đăng nhập 1 chạm để ứng tuyển'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-10">
+      {/* Executive Midnight Obsidian Hero Section */}
+      <section className="viecai-hero-surface relative rounded-3xl overflow-hidden border border-slate-800/90 shadow-2xl shadow-slate-950/15">
+        <div className="viecai-hero-grid absolute inset-0 pointer-events-none" />
+        <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 p-6 sm:p-8 lg:p-10 items-stretch">
+          <div className="lg:col-span-7 flex flex-col justify-between space-y-6">
+            <div className="space-y-4">
+              <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-amber-400">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Minh bạch lương thực nhận · Chống tin ảo · May đo CV chuẩn ATS</span>
+              </p>
+              <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
+                Tìm việc chất lượng cao, minh bạch tốc độ phản hồi HR bằng AI
+              </h1>
+              <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
+                Đọc chi tiết JD ngay trên màn hình chia đôi không cần mở chục tab, xem trước lương Net thực nhận, so sánh 2–3 việc làm cạnh nhau và khám phá Top Công ty Pro xác thực MST.
+              </p>
+            </div>
+
+            {/* Flagship Elevated Search Console */}
+            <div className="space-y-3.5 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2 bg-white dark:bg-[#0D1424] border border-white/15 dark:border-slate-700 rounded-2xl shadow-xl shadow-black/25">
+                <div className="sm:col-span-6 relative flex items-center">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                    placeholder="Vị trí, kỹ năng (React, AI, Sales) hoặc công ty..."
+                    className="w-full pl-10 pr-3 py-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-4 relative flex items-center sm:border-l sm:border-slate-200 dark:sm:border-slate-800">
+                  <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                  <select
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    aria-label="Chọn khu vực"
+                    className="w-full pl-10 pr-3 py-2.5 bg-transparent text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-none"
+                  >
+                    {VIETNAM_LOCATIONS.map((loc) => (
+                      <option key={loc} value={loc} className="bg-white dark:bg-[#0D1424] text-slate-900 dark:text-slate-100">
+                        {loc}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = document.getElementById('job-feed');
+                      el?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    className="w-full h-full px-4 py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-bold rounded-xl transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                  >
+                    Tìm việc
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRunAIRecommendations}
+                    disabled={loadingRecs}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-xl disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                  >
+                    {loadingRecs ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    {loadingRecs ? 'AI đang xếp hạng...' : 'AI gợi ý khớp CV'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenCommandPalette}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Command className="w-3.5 h-3.5 text-blue-400" />
+                    Tìm nhanh (Ctrl+K)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onGoToCVBuilder}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-amber-400" />
+                    Tạo CV ATS
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={userProfile ? onOpenAlerts : onRequireAuth}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  Cảnh báo việc mới
+                </button>
+              </div>
+              {recError && (
+                <p className="text-xs text-red-200 bg-red-950/60 border border-red-700/60 rounded-xl px-3.5 py-2">
+                  {recError}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Hero Visual Anchor */}
+          <div className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 min-h-[260px] lg:min-h-0">
+            <SafeImage
+              src={GENERATED_IMAGES.hero}
+              alt="Không gian làm việc công nghệ hiện đại tại TP. Hồ Chí Minh"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/90 via-[#090E1A]/25 to-transparent flex flex-col justify-end p-6">
+              <p className="text-xs font-semibold text-amber-400 mb-1">
+                Chuẩn minh bạch mới cho thị trường việc làm Việt Nam
+              </p>
+              <p className="text-sm sm:text-base font-semibold text-white leading-snug">
+                100% doanh nghiệp Pro hiển thị tỷ lệ phản hồi HR, lương Net ước tính và xác thực mã số thuế.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Personalized Bento Career Pulse Strip */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Hành trình ứng tuyển của bạn</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 dark:text-white">
+            {candidateApplications.length} đơn · {candidateInterviews.length} lịch PV
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {userProfile ? 'Đồng bộ thời gian thực trên bảng Kanban' : 'Đăng nhập để theo dõi tiến độ HR'}
+          </div>
+        </div>
+
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Việc khớp AI nổi bật hôm nay</div>
+          {topMatchedJob ? (
+            <>
+              <button
+                type="button"
+                onClick={() => selectJobForReading(topMatchedJob.job)}
+                className="text-sm font-bold text-slate-950 dark:text-white hover:text-blue-700 dark:hover:text-blue-400 text-left line-clamp-1 cursor-pointer"
+              >
+                {topMatchedJob.job.title}
+              </button>
+              <div className="text-xs font-mono tabular-nums text-blue-700 dark:text-blue-400 font-semibold">
+                Khớp {topMatchedJob.score}% · {topMatchedJob.job.salaryMin}–{topMatchedJob.job.salaryMax} Tr Gross
+              </div>
+            </>
+          ) : (
+            <div className="text-sm font-semibold text-slate-700 dark:text-slate-300">Đang cập nhật</div>
+          )}
+        </div>
+
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Tốc độ phản hồi toàn sàn</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+            91,8% · &lt;16h
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Cơ chế Anti-Ghosting tự nhắc HR phản hồi
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenSkillPassport}
+          className="text-left bg-gradient-to-br from-[#090E1A] via-[#0F1B3D] to-[#1D4ED8] border border-blue-800/70 rounded-2xl p-4 space-y-1 hover:brightness-110 transition-all cursor-pointer shadow-lg shadow-blue-950/15"
+        >
+          <div className="text-xs text-amber-400 font-semibold inline-flex items-center gap-1">
+            <BadgeCheck className="w-3.5 h-3.5" />
+            Verified Skill Passport
+          </div>
+          <div className="text-sm font-bold text-white">Hồ sơ Năng lực Công khai</div>
+          <div className="text-xs text-blue-100/90">
+            Tạo link hồ sơ tương tác gắn chứng nhận AI →
+          </div>
+        </button>
+      </section>
+
+      {/* Main Job Discovery: Split-Pane Reader + Advanced Filters */}
+      <section id="job-feed" className="space-y-5">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+              Không gian Đọc & So sánh Việc làm Minh bạch
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Hiển thị <span className="font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">{filteredJobs.length}</span> vị trí xác thực · Chọn tối đa 3 việc để so sánh cạnh nhau
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Work mode segmented filter */}
+            <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl">
+              {(
+                [
+                  ['all', 'Tất cả'],
+                  ['remote', 'Remote'],
+                  ['hybrid', 'Hybrid'],
+                  ['onsite', 'Văn phòng'],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setWorkMode(val)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    workMode === val
+                      ? 'bg-[#090E1A] dark:bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Split-Pane vs Grid switch (Desktop) */}
+            <div className="hidden lg:flex items-center gap-1 p-1 bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setLayoutMode('split')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  layoutMode === 'split'
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                Chia đôi
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode('grid')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  layoutMode === 'grid'
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Lưới
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                showAdvanced
+                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-700 text-blue-800 dark:text-blue-300'
+                  : 'bg-white dark:bg-[#0D1424] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-blue-600'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Bộ lọc nâng cao
+            </button>
+          </div>
+        </div>
+
+        {/* Expandable Advanced Filter Bar */}
+        {showAdvanced && (
+          <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Ngành nghề</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+              >
+                {JOB_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Cấp bậc</label>
+              <select
+                value={level}
+                onChange={(e) => setLevel(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+              >
+                {JOB_LEVELS.map((l) => (
+                  <option key={l} value={l}>{l}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Lương tối thiểu:{' '}
+                <span className="font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                  {minSalary > 0 ? `${minSalary} triệu` : 'Mọi mức lương'}
+                </span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={70}
+                step={5}
+                value={minSalary}
+                onChange={(e) => setMinSalary(Number(e.target.value))}
+                className="w-full accent-blue-700 mt-2"
+              />
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'newest' | 'salary' | 'ai' | 'response')}
+                  className="flex-1 px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+                >
+                  <option value="newest">Nổi bật nhất</option>
+                  <option value="salary">Lương cao nhất</option>
+                  <option value="response">HR phản hồi nhanh nhất</option>
+                  <option value="ai">Tương thích AI cao nhất</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl whitespace-nowrap cursor-pointer"
+                >
+                  Đặt lại
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={onlyUrgent}
+                    onChange={(e) => setOnlyUrgent(e.target.checked)}
+                    className="accent-blue-700"
+                  />
+                  Tuyển gấp
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={onlyHighResponse}
+                    onChange={(e) => setOnlyHighResponse(e.target.checked)}
+                    className="accent-blue-700"
+                  />
+                  HR phản hồi ≥ 90%
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Job List / Split-Pane Reader */}
+        {filteredJobs.length === 0 ? (
+          <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center space-y-3">
+            <Briefcase className="w-8 h-8 text-slate-400 mx-auto" />
+            <h3 className="text-base font-bold text-slate-950 dark:text-white">
+              Không tìm thấy công việc phù hợp với bộ lọc
+            </h3>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Hãy mở rộng mức lương, khu vực hoặc xóa bớt từ khóa tìm kiếm để xem thêm cơ hội mới.
+            </p>
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-4 py-2 bg-blue-700 text-white text-sm font-semibold rounded-xl hover:bg-blue-800 cursor-pointer"
+            >
+              Xóa toàn bộ bộ lọc
+            </button>
+          </div>
+        ) : layoutMode === 'split' ? (
+          /* SPLIT-PANE WORKSPACE */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left Scrollable Zero-BS Job Cards */}
+            <div className="lg:col-span-5 space-y-3 lg:max-h-[820px] lg:overflow-y-auto lg:pr-1">
+              {filteredJobs.map((job) => {
+                const rec = aiRecs[job.id];
+                const isSelected = selectedJob?.id === job.id;
+                const isApplied = appliedJobIds.has(job.id);
+                const isCompared = compareIds.includes(job.id);
+                const meta = getJobTransparency(job);
+
+                return (
+                  <article
+                    key={job.id}
+                    onClick={() => selectJobForReading(job, window.innerWidth < 1024)}
+                    className={`viecai-card rounded-2xl p-5 border transition-all duration-150 cursor-pointer space-y-3 ${
+                      isSelected
+                        ? 'bg-blue-50/45 dark:bg-blue-950/30 border-blue-700 dark:border-blue-500 ring-1 ring-blue-600/20'
+                        : 'bg-white dark:bg-[#0D1424] border-slate-200/90 dark:border-slate-800 hover:border-blue-600/50 hover:-translate-y-0.5'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400 mb-0.5">
+                          <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                            {job.companyName}
+                          </span>
+                          {job.isUrgent && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-amber-600 dark:text-amber-400">Tuyển gấp</span>
+                            </>
+                          )}
+                          {isApplied && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-400">Đã nộp</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className="text-base font-bold text-slate-950 dark:text-white leading-snug">
+                          {job.title}
+                        </h3>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                          {job.salaryMin}–{job.salaryMax} Tr
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          ≈ {meta.estNetLabel}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Clean Unboxed Metadata */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span>{job.location}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{WORK_MODE_LABELS[job.workMode]}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{job.level}</span>
+                    </div>
+
+                    {/* Transparency & Anti-Ghosting Footer */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/90 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-2 text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                          <Clock className="w-3 h-3" />
+                          HR {meta.responseRate}% (~{meta.avgHours}h)
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>+{meta.marketDelta}% thị trường</span>
+                        {rec && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-bold text-blue-700 dark:text-blue-400">AI {rec.matchScore}%</span>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => toggleCompareJob(job.id, e)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          isCompared
+                            ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
+                            : 'bg-white dark:bg-[#090E1A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
+                        }`}
+                      >
+                        <Scale className="w-3 h-3" />
+                        {isCompared ? 'Đã chọn so sánh' : 'So sánh'}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {/* Right Sticky Full JD Reader (Desktop) */}
+            <div className="viecai-card hidden lg:block lg:col-span-7 bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-3xl p-7 sticky top-20 max-h-[820px] overflow-y-auto">
+              {selectedJob ? (
+                renderJobReaderPanel(selectedJob, false)
+              ) : (
+                <div className="py-16 text-center text-sm text-slate-500">
+                  Chọn một công việc ở cột trái để đọc chi tiết JD và tối ưu CV bằng AI.
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* GRID MODE (2-Column Cards) */
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {filteredJobs.map((job) => {
+              const rec = aiRecs[job.id];
+              const isApplied = appliedJobIds.has(job.id);
+              const isCompared = compareIds.includes(job.id);
+              const meta = getJobTransparency(job);
+              return (
+                <article
+                  key={job.id}
+                  className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 hover:-translate-y-0.5 rounded-2xl p-6 flex flex-col justify-between gap-4 transition-all duration-150"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
+                          <button
+                            type="button"
+                            onClick={() => onInspectCompany(job.companyId)}
+                            className="font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-400 truncate cursor-pointer"
+                          >
+                            {job.companyName}
+                          </button>
+                          {job.isUrgent && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-amber-600 dark:text-amber-400">Tuyển gấp</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className="text-lg font-bold text-slate-950 dark:text-white leading-snug">
+                          <button
+                            type="button"
+                            onClick={() => selectJobForReading(job, true)}
+                            className="text-left hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
+                          >
+                            {job.title}
+                          </button>
+                        </h3>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                          {job.salaryMin}–{job.salaryMax} Tr
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          ≈ {meta.estNetLabel}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                      <span>{job.location}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{WORK_MODE_LABELS[job.workMode]}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                        HR phản hồi {meta.responseRate}% (~{meta.avgHours}h)
+                      </span>
+                      {rec && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-bold text-blue-700 dark:text-blue-400">AI {rec.matchScore}%</span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                      {job.description}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={(e) => toggleCompareJob(job.id, e)}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                        isCompared
+                          ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
+                          : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
+                      }`}
+                    >
+                      <Scale className="w-3.5 h-3.5" />
+                      {isCompared ? 'Đang so sánh' : 'So sánh'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectJobForReading(job, true)}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl cursor-pointer ${
+                        isApplied
+                          ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                          : 'bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white'
+                      }`}
+                    >
+                      {isApplied ? 'Đã ứng tuyển' : 'Xem & May đo CV'}
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* TopCV × VietnamWorks Improved Pro Employers Teaser */}
+      <section className="space-y-5 pt-6 border-t border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+              Top Công ty Pro · Xác thực MST
+            </p>
+            <h2 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white mt-0.5">
+              Nhà tuyển dụng hàng đầu đang mở vị trí
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Khám phá không gian văn phòng thực tế, đánh giá nhân sự nội bộ và cam kết tốc độ phản hồi HR
+            </p>
+          </div>
+          {companies[0] && (
+            <button
+              type="button"
+              onClick={() => onInspectCompany(companies[0].id)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 hover:border-blue-600 text-xs font-bold text-slate-900 dark:text-white rounded-xl transition-colors w-fit cursor-pointer"
+            >
+              Xem toàn bộ Danh bạ Công ty
+              <ArrowUpRight className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          {companies.slice(0, 4).map((comp) => (
+            <button
+              key={comp.id}
+              type="button"
+              onClick={() => onInspectCompany(comp.id)}
+              className="viecai-card group text-left bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 hover:-translate-y-0.5 rounded-2xl overflow-hidden transition-all duration-200 cursor-pointer"
+            >
+              <div className="relative aspect-[16/10] overflow-hidden bg-slate-100 dark:bg-slate-800">
+                <SafeImage
+                  src={comp.coverImage}
+                  alt={`Văn phòng ${comp.name}`}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/75 via-transparent to-transparent" />
+                {comp.taxVerified && (
+                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#090E1A]/85 text-amber-400 text-[10px] font-bold tracking-wider border border-amber-400/30">
+                    PRO · MST
+                  </span>
+                )}
+                <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 text-xs font-bold font-mono tabular-nums text-white">
+                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                  {comp.rating.toFixed(1)}
+                </span>
+              </div>
+              <div className="p-4 space-y-1.5">
+                <div className="text-sm font-bold text-slate-950 dark:text-white group-hover:text-blue-700 dark:group-hover:text-blue-400 transition-colors truncate">
+                  {comp.name}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{comp.industry}</div>
+                <div className="flex items-center justify-between pt-2 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums border-t border-slate-100 dark:border-slate-800/80">
+                  <span className="font-bold text-blue-700 dark:text-blue-400">{comp.openJobsCount} vị trí mở</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">HR phản hồi nhanh</span>
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Floating Side-by-Side Comparison Bar */}
+      {comparedJobs.length > 0 && (
+        <div className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-2xl bg-[#090E1A] text-white border border-blue-500/40 rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs space-y-0.5">
+            <div className="font-bold text-amber-400 inline-flex items-center gap-1.5">
+              <Scale className="w-3.5 h-3.5" />
+              Đang chọn so sánh {comparedJobs.length}/3 công việc
+            </div>
+            <div className="text-slate-300 truncate max-w-md">
+              {comparedJobs.map((j) => j.title).join(' · ')}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCompareIds([])}
+              className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white cursor-pointer"
+            >
+              Xóa chọn
+            </button>
+            <button
+              type="button"
+              disabled={comparedJobs.length < 2}
+              onClick={() => setCompareOpen(true)}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl whitespace-nowrap cursor-pointer"
+            >
+              So sánh chi tiết ({comparedJobs.length})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Side-by-Side Job Comparator Modal */}
+      {compareOpen && comparedJobs.length >= 2 && (
+        <div
+          className="fixed inset-0 z-50 bg-[#050811]/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setCompareOpen(false)}
+        >
+          <div
+            className="w-full max-w-5xl bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-950 dark:text-white">
+                  So sánh Trực quan {comparedJobs.length} Công việc Cạnh nhau
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Đối chiếu lương thực nhận (Net), tốc độ phản hồi HR, phúc lợi và độ khớp kỹ năng trước khi chọn nộp
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-auto p-6">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800">
+                    <th className="py-3 pr-4 font-semibold text-slate-500 dark:text-slate-400 w-40">Tiêu chí</th>
+                    {comparedJobs.map((job) => (
+                      <th key={job.id} className="py-3 px-4 align-top">
+                        <div className="text-sm font-bold text-slate-950 dark:text-white">{job.title}</div>
+                        <div className="text-xs font-semibold text-blue-700 dark:text-blue-400 mt-0.5">
+                          {job.companyName}
+                        </div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Lương Gross</td>
+                    {comparedJobs.map((job) => (
+                      <td key={job.id} className="py-3 px-4 font-mono tabular-nums font-bold text-blue-700 dark:text-blue-400">
+                        {job.salaryLabel}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Ước tính thực nhận (Net)</td>
+                    {comparedJobs.map((job) => (
+                      <td key={job.id} className="py-3 px-4 font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                        {getJobTransparency(job).estNetLabel}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">So với mặt bằng thị trường</td>
+                    {comparedJobs.map((job) => {
+                      const d = getJobTransparency(job).marketDelta;
+                      return (
+                        <td key={job.id} className="py-3 px-4 font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                          {d >= 0 ? `Cao hơn +${d}%` : `${d}%`}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">HR phản hồi (Anti-Ghosting)</td>
+                    {comparedJobs.map((job) => {
+                      const m = getJobTransparency(job);
+                      return (
+                        <td key={job.id} className="py-3 px-4 font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                          {m.responseRate}% · Trung bình ~{m.avgHours}h
+                        </td>
+                      );
+                    })}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Hình thức & Địa điểm</td>
+                    {comparedJobs.map((job) => (
+                      <td key={job.id} className="py-3 px-4 text-slate-700 dark:text-slate-300">
+                        {WORK_MODE_LABELS[job.workMode]} · {job.district || job.location}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Kỹ năng yêu cầu</td>
+                    {comparedJobs.map((job) => (
+                      <td key={job.id} className="py-3 px-4 text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {job.skills.join(' · ')}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Phúc lợi nổi bật</td>
+                    {comparedJobs.map((job) => (
+                      <td key={job.id} className="py-3 px-4 text-slate-600 dark:text-slate-300 align-top">
+                        <ul className="list-disc pl-4 space-y-1">
+                          {job.benefits.slice(0, 3).map((b, idx) => (
+                            <li key={idx}>{b}</li>
+                          ))}
+                        </ul>
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Hành động</td>
+                    {comparedJobs.map((job) => (
+                      <td key={job.id} className="py-3 px-4">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCompareOpen(false);
+                            selectJobForReading(job, window.innerWidth < 1024);
+                          }}
+                          className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                        >
+                          Chọn & Ứng tuyển
+                        </button>
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile / Grid Mode Detail Modal */}
+      {mobileDetailOpen && selectedJob && (
+        <div
+          className="fixed inset-0 z-50 bg-[#050811]/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => setMobileDetailOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {renderJobReaderPanel(selectedJob, true)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

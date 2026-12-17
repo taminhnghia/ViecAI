@@ -1,0 +1,447 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Tài khoản người dùng (ứng viên, nhà tuyển dụng, quản trị viên) tách biệt PII chỉ chủ sở hữu hoặc admin truy cập.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["candidate", "employer", "admin"] },
+        "headline": { "type": "string", "maxLength": 180 },
+        "location": { "type": "string", "maxLength": 100 },
+        "experienceYears": { "type": "number" },
+        "skills": { "type": "array" },
+        "desiredSalary": { "type": "string", "maxLength": 60 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "onboardingCompleted": { "type": "boolean" },
+        "emailAlertsEnabled": { "type": "boolean" },
+        "pushAlertsEnabled": { "type": "boolean" },
+        "alertCategories": { "type": "array" },
+        "plan": { "type": "string", "enum": ["free", "pro", "enterprise"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "onboardingCompleted", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Bản ghi phân quyền quản trị viên hệ thống (RBAC).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "adminLevel": { "type": "string", "enum": ["super_admin", "moderator", "analyst"] },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "adminLevel", "grantedBy", "createdAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Gian hàng nhà tuyển dụng với văn phòng, video giới thiệu, phúc lợi và xác thực MST.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 150 },
+        "industry": { "type": "string", "maxLength": 100 },
+        "size": { "type": "string", "maxLength": 60 },
+        "location": { "type": "string", "maxLength": 120 },
+        "website": { "type": "string", "maxLength": 250 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "culture": { "type": "string", "maxLength": 1500 },
+        "videoUrl": { "type": "string", "maxLength": 400 },
+        "coverImage": { "type": "string", "maxLength": 400 },
+        "galleryImages": { "type": "array" },
+        "benefits": { "type": "array" },
+        "rating": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "openJobsCount": { "type": "number" },
+        "taxCode": { "type": "string", "maxLength": 40 },
+        "businessLicense": { "type": "string", "maxLength": 80 },
+        "taxVerified": { "type": "boolean" },
+        "hrContactName": { "type": "string", "maxLength": 120 },
+        "hrContactRole": { "type": "string", "maxLength": 120 },
+        "hrContactAvatar": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "industry", "location", "description", "verified", "createdAt", "updatedAt"]
+    },
+    "Job": {
+      "title": "Job",
+      "description": "Tin tuyển dụng việc làm với mức lương, kỹ năng, tọa độ bản đồ và thưởng giới thiệu.",
+      "type": "object",
+      "properties": {
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "title": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 100 },
+        "district": { "type": "string", "maxLength": 120 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "referralBonusVnd": { "type": "number" },
+        "workMode": { "type": "string", "enum": ["onsite", "hybrid", "remote"] },
+        "level": { "type": "string", "maxLength": 60 },
+        "salaryMin": { "type": "number" },
+        "salaryMax": { "type": "number" },
+        "salaryLabel": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "requirements": { "type": "array" },
+        "benefits": { "type": "array" },
+        "skills": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "pending", "closed", "rejected"] },
+        "isUrgent": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "applicantsCount": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "responseRatePct": { "type": "number" },
+        "avgResponseHours": { "type": "number" },
+        "postedDaysAgo": { "type": "number" },
+        "marketSalaryDeltaPct": { "type": "number" },
+        "taxVerifiedCompany": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employerId", "companyId", "companyName", "title", "category", "location", "workMode", "level", "salaryMin", "salaryMax", "salaryLabel", "description", "status", "createdAt", "updatedAt"]
+    },
+    "CV": {
+      "title": "CV",
+      "description": "Hồ sơ CV chuyên nghiệp của ứng viên được tạo và tối ưu hóa bằng AI.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 150 },
+        "template": { "type": "string", "enum": ["executive", "modern", "minimal"] },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "roleTitle": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "location": { "type": "string", "maxLength": 100 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "skills": { "type": "array" },
+        "experiences": { "type": "array" },
+        "education": { "type": "array" },
+        "projects": { "type": "array" },
+        "atsScore": { "type": "number" },
+        "aiFeedback": { "type": "string", "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "template", "fullName", "roleTitle", "summary", "createdAt", "updatedAt"]
+    },
+    "Application": {
+      "title": "Application",
+      "description": "Đơn ứng tuyển việc làm kèm điểm tương thích và phân tích lọc hồ sơ AI.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 180 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "maxLength": 120 },
+        "candidateEmail": { "type": "string", "maxLength": 200 },
+        "cvTitle": { "type": "string", "maxLength": 150 },
+        "cvSummary": { "type": "string", "maxLength": 2000 },
+        "candidateSkills": { "type": "array" },
+        "coverLetter": { "type": "string", "maxLength": 2500 },
+        "aiMatchScore": { "type": "number" },
+        "aiMatchReasons": { "type": "array" },
+        "aiMissingSkills": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "reviewing", "interview", "offered", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "jobTitle", "companyName", "employerId", "candidateId", "candidateName", "candidateEmail", "cvTitle", "aiMatchScore", "status", "createdAt", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Cuộc trò chuyện trực tiếp giữa ứng viên và nhà tuyển dụng.",
+      "type": "object",
+      "properties": {
+        "candidateId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "maxLength": 120 },
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerName": { "type": "string", "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 180 },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "unreadByCandidate": { "type": "number" },
+        "unreadByEmployer": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["candidateId", "candidateName", "employerId", "employerName", "companyName", "jobId", "jobTitle", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Tin nhắn thời gian thực trong cuộc trò chuyện ứng viên - nhà tuyển dụng.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["candidate", "employer"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Thông báo đẩy thời gian thực về ứng tuyển, tin nhắn, việc làm phù hợp và thanh toán.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 150 },
+        "message": { "type": "string", "maxLength": 600 },
+        "type": { "type": "string", "enum": ["application", "message", "job_alert", "payment", "system"] },
+        "read": { "type": "boolean" },
+        "linkTab": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "type", "read", "createdAt"]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Kết quả đánh giá năng lực trực tuyến và phỏng vấn thử qua video chấm điểm bằng AI.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["skill_test", "video_interview"] },
+        "topic": { "type": "string", "maxLength": 150 },
+        "score": { "type": "number" },
+        "levelBadge": { "type": "string", "maxLength": 80 },
+        "summaryFeedback": { "type": "string", "maxLength": 2500 },
+        "strengths": { "type": "array" },
+        "improvements": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "kind", "topic", "score", "levelBadge", "summaryFeedback", "createdAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Giao dịch thanh toán gói tuyển dụng trực tuyến (VNPay, MoMo, VietQR, Thẻ quốc tế).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "packageId": { "type": "string", "maxLength": 60 },
+        "packageName": { "type": "string", "maxLength": 120 },
+        "amountVnd": { "type": "number" },
+        "method": { "type": "string", "enum": ["vnpay", "momo", "vietqr", "card"] },
+        "status": { "type": "string", "enum": ["paid", "pending", "refunded"] },
+        "transactionRef": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "companyName", "packageId", "packageName", "amountVnd", "method", "status", "transactionRef", "createdAt", "updatedAt"]
+    },
+    "AnalyticsSnapshot": {
+      "title": "AnalyticsSnapshot",
+      "description": "Thống kê lưu lượng truy cập, chuyển đổi và doanh thu hàng ngày dành riêng cho Admin CMS.",
+      "type": "object",
+      "properties": {
+        "dateLabel": { "type": "string", "maxLength": 40 },
+        "visits": { "type": "number" },
+        "uniqueVisitors": { "type": "number" },
+        "applications": { "type": "number" },
+        "revenueVnd": { "type": "number" },
+        "conversionRate": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateLabel", "visits", "uniqueVisitors", "applications", "revenueVnd", "conversionRate", "updatedAt"]
+    },
+    "CompanyReview": {
+      "title": "CompanyReview",
+      "description": "Đánh giá ẩn danh về lương thưởng và văn hóa doanh nghiệp.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roleTitle": { "type": "string", "maxLength": 120 },
+        "tenure": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "number" },
+        "salaryRating": { "type": "number" },
+        "cultureRating": { "type": "number" },
+        "pros": { "type": "string", "maxLength": 1000 },
+        "cons": { "type": "string", "maxLength": 1000 },
+        "recommend": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "companyName", "authorId", "roleTitle", "rating", "pros", "cons", "recommend", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Hồ sơ giới thiệu ứng viên nhận thưởng Referral Bounty.",
+      "type": "object",
+      "properties": {
+        "referrerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referrerName": { "type": "string", "maxLength": 120 },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 180 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "candidateName": { "type": "string", "maxLength": 120 },
+        "candidateContact": { "type": "string", "maxLength": 160 },
+        "note": { "type": "string", "maxLength": 600 },
+        "bountyVnd": { "type": "number" },
+        "status": { "type": "string", "enum": ["submitted", "interviewing", "hired", "paid"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referrerId", "referrerName", "jobId", "jobTitle", "companyName", "candidateName", "candidateContact", "bountyVnd", "status", "createdAt"]
+    },
+    "TalentUnlock": {
+      "title": "TalentUnlock",
+      "description": "Lịch sử mở khóa thông tin liên hệ nhân tài từ kho Headhunt AI.",
+      "type": "object",
+      "properties": {
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "talentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "talentName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employerId", "talentId", "talentName", "createdAt"]
+    },
+    "InterviewSchedule": {
+      "title": "InterviewSchedule",
+      "description": "Lịch hẹn phỏng vấn tự động giữa nhà tuyển dụng và ứng viên.",
+      "type": "object",
+      "properties": {
+        "applicationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 180 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "maxLength": 120 },
+        "scheduledAt": { "type": "string", "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["online_meet", "onsite"] },
+        "meetingLinkOrAddress": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["scheduled", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["applicationId", "jobId", "jobTitle", "companyName", "employerId", "candidateId", "candidateName", "scheduledAt", "mode", "meetingLinkOrAddress", "status", "createdAt"]
+    },
+    "VideoScreening": {
+      "title": "VideoScreening",
+      "description": "Bộ câu hỏi phỏng vấn video bất đồng bộ (Async Video Screening) do nhà tuyển dụng thiết lập.",
+      "type": "object",
+      "properties": {
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 180 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "questions": { "type": "array" },
+        "timeLimitSeconds": { "type": "number" },
+        "submissionsCount": { "type": "number" },
+        "aiRubricSummary": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employerId", "jobId", "jobTitle", "companyName", "questions", "timeLimitSeconds", "submissionsCount", "createdAt"]
+    },
+    "InterviewQuestion": {
+      "title": "InterviewQuestion",
+      "description": "Đề phỏng vấn thực tế do ứng viên ẩn danh chia sẻ trong Kho đề Phỏng vấn ViecAI.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roleTitle": { "type": "string", "maxLength": 120 },
+        "roundType": { "type": "string", "enum": ["HR Screening", "Technical", "System Design", "Hiring Manager", "Culture Fit"] },
+        "difficulty": { "type": "string", "enum": ["Dễ", "Trung bình", "Khó"] },
+        "outcome": { "type": "string", "enum": ["Nhận Offer", "Đang chờ", "Chưa đạt"] },
+        "questionText": { "type": "string", "maxLength": 1500 },
+        "insiderTip": { "type": "string", "maxLength": 1000 },
+        "helpfulCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "companyName", "authorId", "roleTitle", "roundType", "difficulty", "outcome", "questionText", "insiderTip", "helpfulCount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Hồ sơ tài khoản cá nhân và tùy chọn thông báo, chỉ chủ sở hữu và admin truy cập."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Danh sách quản trị viên phân quyền RBAC."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Gian hàng doanh nghiệp và thông tin xác thực MST."
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/Job" },
+      "description": "Danh sách tin tuyển dụng việc làm kèm tọa độ bản đồ."
+    },
+    "/cvs/{cvId}": {
+      "schema": { "$ref": "#/entities/CV" },
+      "description": "Kho CV cá nhân được tạo và chỉnh sửa bởi ứng viên với AI."
+    },
+    "/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/Application" },
+      "description": "Đơn ứng tuyển kèm điểm sàng lọc AI giữa ứng viên và nhà tuyển dụng."
+    },
+    "/chatThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Luồng tin nhắn trực tiếp giữa ứng viên và nhà tuyển dụng."
+    },
+    "/chatThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Tin nhắn thời gian thực trong từng cuộc trò chuyện."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Thông báo đẩy thời gian thực theo người dùng."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Lịch sử đánh giá năng lực và phỏng vấn thử video AI."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Lịch sử đơn hàng thanh toán gói dịch vụ tuyển dụng."
+    },
+    "/siteAnalytics/{dayId}": {
+      "schema": { "$ref": "#/entities/AnalyticsSnapshot" },
+      "description": "Dữ liệu phân tích truy cập và doanh thu dành riêng cho Admin CMS."
+    },
+    "/companyReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/CompanyReview" },
+      "description": "Đánh giá doanh nghiệp ẩn danh từ người lao động."
+    },
+    "/referrals/{referralId}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Đơn tiến cử nhân tài nhận thưởng Referral Bounty."
+    },
+    "/talentUnlocks/{unlockId}": {
+      "schema": { "$ref": "#/entities/TalentUnlock" },
+      "description": "Bản ghi mở khóa thông tin liên hệ nhân tài của nhà tuyển dụng."
+    },
+    "/interviewSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/InterviewSchedule" },
+      "description": "Lịch hẹn phỏng vấn tự động giữa HR và ứng viên."
+    },
+    "/videoScreenings/{screeningId}": {
+      "schema": { "$ref": "#/entities/VideoScreening" },
+      "description": "Bộ câu hỏi phỏng vấn video bất đồng bộ của nhà tuyển dụng."
+    },
+    "/interviewQuestions/{entryId}": {
+      "schema": { "$ref": "#/entities/InterviewQuestion" },
+      "description": "Kho đề phỏng vấn thực tế do cộng đồng ứng viên đóng góp ẩn danh."
+    }
+  }
+}
