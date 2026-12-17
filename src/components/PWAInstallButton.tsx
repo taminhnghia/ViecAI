@@ -20,7 +20,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'dark' | 'light' }> = ({ var
         }`}
       >
         {isIOS ? <Share className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-        Cài đặt App ViecAI
+        Cài đặt App ViecAi.asia
       </button>
 
       {showIOSGuide && (
@@ -29,7 +29,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'dark' | 'light' }> = ({ var
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Smartphone className="w-5 h-5 text-blue-700 dark:text-blue-400" />
-                <h3 className="text-base font-bold">Cài đặt ViecAI lên màn hình chính</h3>
+                <h3 className="text-base font-bold">Cài đặt ViecAi.asia lên màn hình chính</h3>
               </div>
               <button
                 type="button"
@@ -41,7 +41,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'dark' | 'light' }> = ({ var
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Trên iPhone hoặc iPad (Safari), thực hiện 2 bước nhanh để mở ViecAI toàn màn hình như ứng dụng gốc:
+              Trên iPhone hoặc iPad (Safari), thực hiện 2 bước nhanh để mở ViecAi.asia toàn màn hình như ứng dụng gốc:
             </p>
             <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2 list-decimal pl-4">
               <li>

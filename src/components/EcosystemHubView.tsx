@@ -312,7 +312,7 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
       setVaultRole('');
       setVaultQuestionsText('');
       setVaultTips('');
-      setVaultSuccess('Đã chia sẻ đề phỏng vấn vào Kho cộng đồng ViecAI. Cảm ơn bạn!');
+      setVaultSuccess('Đã chia sẻ đề phỏng vấn vào Kho cộng đồng ViecAi.asia. Cảm ơn bạn!');
     } finally {
       setSubmittingVault(false);
     }
@@ -336,7 +336,7 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
 
   const copyReferralLink = (jobId: string) => {
     const code = userProfile?.uid?.slice(0, 8) || 'guest';
-    const url = `${window.location.origin}/?job=${jobId}&ref=${code}`;
+    const url = `https://viecai.asia/?job=${jobId}&ref=${code}`;
     void navigator.clipboard?.writeText(url);
     setCopiedJobId(jobId);
     window.setTimeout(() => setCopiedJobId(null), 2500);

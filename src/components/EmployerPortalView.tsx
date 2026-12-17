@@ -218,7 +218,7 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
       return TALENT_POOL_PROFILES.map((t) => ({
         talent: t,
         matchScore: t.verifiedScore,
-        reason: 'Hồ sơ ứng viên chất lượng cao đã xác thực năng lực trên ViecAI.',
+        reason: 'Hồ sơ ứng viên chất lượng cao đã xác thực năng lực trên ViecAi.asia.',
       }));
     }
     const map = new Map(headhuntResult.matches.map((m) => [m.talentId, m]));

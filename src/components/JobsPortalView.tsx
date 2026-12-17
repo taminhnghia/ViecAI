@@ -358,7 +358,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     try {
       const chosenCv = userCVs.find((c) => c.id === selectedCvId) || userCVs[0];
       const cvPayload = chosenCv || {
-        fullName: userProfile?.displayName || 'Ứng viên ViecAI',
+        fullName: userProfile?.displayName || 'Ứng viên ViecAi.asia',
         roleTitle: userProfile?.headline || job.title,
         summary: `Ứng viên có ${userProfile?.experienceYears ?? 3} năm kinh nghiệm trong lĩnh vực ${job.category}, tập trung vào hiệu quả sản phẩm và tăng trưởng thực tế.`,
         skills: userProfile?.skills?.length ? userProfile.skills : job.skills.slice(0, 3),
@@ -392,7 +392,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
           tailorResult?.tailoredSummary ||
           chosenCv?.summary ||
           userProfile.headline ||
-          'Ứng tuyển trực tiếp qua ViecAI',
+          'Ứng tuyển trực tiếp qua ViecAi.asia',
         candidateSkills: skills.slice(0, 20),
         coverLetter: coverLetter.trim().slice(0, 2500),
         aiMatchScore: Math.max(0, Math.min(100, Math.round(computedScore))),
@@ -772,7 +772,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </option>
                 ))}
                 <option value="quick_profile">
-                  Hồ sơ ViecAI trực tuyến ({userProfile?.displayName || 'Đăng nhập để nộp'})
+                  Hồ sơ ViecAi.asia trực tuyến ({userProfile?.displayName || 'Đăng nhập để nộp'})
                 </option>
               </select>
               <textarea

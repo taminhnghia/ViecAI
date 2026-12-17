@@ -530,7 +530,7 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
       setModalMode(null);
-      showToast('Đăng nhập 1 chạm thành công', 'Chào mừng bạn đến với nền tảng tuyển dụng ViecAI.');
+      showToast('Đăng nhập 1 chạm thành công', 'Chào mừng bạn đến với nền tảng tuyển dụng ViecAi.asia.');
     } catch (err) {
       setAuthError(
         err instanceof Error
@@ -546,7 +546,7 @@ export default function App() {
     await signOut(auth);
     setAccountMenuOpen(false);
     setView('jobs');
-    showToast('Đã đăng xuất', 'Hẹn gặp lại bạn trên ViecAI.');
+    showToast('Đã đăng xuất', 'Hẹn gặp lại bạn trên ViecAi.asia.');
   };
 
   const handleSaveProfile = async (updates: Partial<UserProfile>) => {
@@ -1341,7 +1341,8 @@ export default function App() {
           >
             <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg shadow-xs shrink-0" />
             <span>
-              Viec<span className="text-blue-700 dark:text-blue-400">AI</span>
+              Viec<span className="text-blue-700 dark:text-blue-400">Ai</span>
+              <span className="text-amber-600 dark:text-amber-400 text-base font-bold">.asia</span>
             </span>
           </button>
 
@@ -2083,10 +2084,16 @@ export default function App() {
             <div className="font-display text-sm font-bold text-slate-950 dark:text-white inline-flex items-center gap-2">
               <img src="/icon.svg" alt="" className="w-5 h-5 rounded" />
               <span>
-                Viec<span className="text-blue-700 dark:text-blue-400">AI</span> — Nền tảng Tuyển dụng & Việc làm AI Việt Nam
+                Viec<span className="text-blue-700 dark:text-blue-400">Ai</span>
+                <span className="text-amber-600 dark:text-amber-400">.asia</span> — Nền tảng Tuyển dụng & Việc làm AI Việt Nam
               </span>
             </div>
-            <p>Minh bạch lương & Anti-Ghosting · Xác thực MST doanh nghiệp · Hỗ trợ cài đặt PWA.</p>
+            <p>
+              <a href="https://viecai.asia" className="font-mono font-semibold text-blue-700 dark:text-blue-400 hover:underline">
+                viecai.asia
+              </a>{' '}
+              · Minh bạch lương & Anti-Ghosting · Xác thực MST doanh nghiệp · Hỗ trợ cài đặt PWA.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-5">
             <button type="button" onClick={() => setView('jobs')} className="hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer">

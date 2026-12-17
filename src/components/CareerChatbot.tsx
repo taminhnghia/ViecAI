@@ -28,7 +28,7 @@ export const CareerChatbot: React.FC<CareerChatbotProps> = ({ profile }) => {
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Chào bạn! Tôi là Cố vấn Nghề nghiệp 24/7 của ViecAI. Tôi có thể hỗ trợ bạn định hướng sự nghiệp, tư vấn mức lương thị trường Việt Nam, tối ưu CV chuẩn ATS hoặc luyện phỏng vấn ngay bây giờ.',
+      text: 'Chào bạn! Tôi là Cố vấn Nghề nghiệp 24/7 của ViecAi.asia. Tôi có thể hỗ trợ bạn định hướng sự nghiệp, tư vấn mức lương thị trường Việt Nam, tối ưu CV chuẩn ATS hoặc luyện phỏng vấn ngay bây giờ.',
     },
   ]);
 

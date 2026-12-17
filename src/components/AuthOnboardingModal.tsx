@@ -119,7 +119,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
         {mode === 'auth' ? (
           <div className="p-6 space-y-6">
             <div className="space-y-2">
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">Bạn sử dụng ViecAI với vai trò nào?</p>
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">Bạn sử dụng ViecAi.asia với vai trò nào?</p>
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"

@@ -15,12 +15,12 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'og-thumbnail.jpg'],
         manifest: {
           id: '/',
-          name: 'ViecAI — Nền tảng Tuyển dụng & Việc làm AI Việt Nam',
-          short_name: 'ViecAI',
+          name: 'ViecAi.asia — Nền tảng Tuyển dụng & Việc làm AI Việt Nam',
+          short_name: 'ViecAi.asia',
           description:
             'Cổng tuyển dụng việc làm thông minh tích hợp AI lọc hồ sơ, tạo CV chuẩn ATS, tính lương Gross-Net, bản đồ việc làm và phỏng vấn video AI.',
-          theme_color: '#047857',
-          background_color: '#F8FAFC',
+          theme_color: '#1D4ED8',
+          background_color: '#F5F7FB',
           display: 'standalone',
           start_url: '/',
           scope: '/',

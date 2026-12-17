@@ -235,12 +235,12 @@ app.post('/api/ai/career-chat', async (req, res) => {
 
     const transcript = messages
       .slice(-10)
-      .map((m: any) => `${m.role === 'user' ? 'Người dùng' : 'Cố vấn ViecAI'}: ${String(m.text || '').slice(0, 1200)}`)
+      .map((m: any) => `${m.role === 'user' ? 'Người dùng' : 'Cố vấn ViecAi.asia'}: ${String(m.text || '').slice(0, 1200)}`)
       .join('\n');
 
     const interaction = await ai.interactions.create({
       model: AI_MODEL,
-      system_instruction: `Bạn là Cố vấn Nghề nghiệp 24/7 của nền tảng tuyển dụng ViecAI tại Việt Nam.
+      system_instruction: `Bạn là Cố vấn Nghề nghiệp 24/7 của nền tảng tuyển dụng ViecAi.asia tại Việt Nam.
 Tư vấn tận tâm, thực tế về: định hướng nghề nghiệp, đàm phán lương theo mặt bằng thị trường Việt Nam (Triệu VNĐ), chuẩn bị phỏng vấn, viết CV chuẩn ATS, chuyển ngành và kỹ năng phát triển sự nghiệp.
 Trả lời bằng tiếng Việt rõ ràng, ngắn gọn, có cấu trúc gạch đầu dòng dễ đọc.
 Ngữ cảnh người dùng: ${String(userContext || 'Ứng viên đang tìm việc tại Việt Nam').slice(0, 400)}`,

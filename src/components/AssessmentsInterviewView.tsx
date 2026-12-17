@@ -419,7 +419,7 @@ export const AssessmentsInterviewView: React.FC<AssessmentsInterviewViewProps> =
                   <div className="text-xs text-emerald-800 dark:text-emerald-300 mt-1">
                     Chính xác {testResult.correctCount}/{testResult.total} câu hỏi.{' '}
                     {userProfile
-                      ? 'Kết quả đã được lưu vào hồ sơ & Skill Passport ViecAI của bạn.'
+                      ? 'Kết quả đã được lưu vào hồ sơ & Skill Passport ViecAi.asia của bạn.'
                       : 'Đăng nhập để lưu chứng nhận này vào hồ sơ ứng tuyển.'}
                   </div>
                 </div>

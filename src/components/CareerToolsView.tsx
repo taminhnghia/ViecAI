@@ -337,7 +337,7 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
   };
 
   const passportSlug = toSlug(userProfile?.displayName || 'nguyen-minh-khoi');
-  const passportUrl = `https://viecai.vn/u/${passportSlug}`;
+  const passportUrl = `https://viecai.asia/u/${passportSlug}`;
   const latestCV = userCVs[0];
   const passportSkills =
     userProfile?.skills?.length
@@ -1081,13 +1081,13 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 4: Verified Skill Passport (viecai.vn/u/slug) */}
+      {/* TAB 4: Verified Skill Passport (viecai.asia/u/slug) */}
       {tab === 'passport' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
             <div className="space-y-0.5">
               <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Liên kết Hồ sơ Năng lực Xác thực (ViecAI Skill Passport)
+                Liên kết Hồ sơ Năng lực Xác thực (ViecAi.asia Skill Passport)
               </div>
               <div className="text-xs font-mono text-blue-700 dark:text-blue-400">{passportUrl}</div>
             </div>
@@ -1134,7 +1134,7 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
                     </h2>
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300">
                       <BadgeCheck className="w-4 h-4" />
-                      Hồ sơ xác thực ViecAI
+                      Hồ sơ xác thực ViecAi.asia
                     </span>
                   </div>
                   <p className="text-sm text-slate-300 mt-0.5">

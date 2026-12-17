@@ -587,7 +587,7 @@ export const TALENT_POOL_PROFILES: TalentProfile[] = [
     skills: ['React', 'TypeScript', 'Next.js', 'Tailwind CSS', 'GraphQL', 'Core Web Vitals'],
     summary:
       '5 năm kiến trúc giao diện cho nền tảng ngân hàng số 3 triệu người dùng, xây dựng Design System đa thương hiệu và rút ngắn 40% thời gian phát hành tính năng.',
-    email: 'khanhlinh.fe@viecai-talent.vn',
+    email: 'khanhlinh.fe@viecai.asia',
     phone: '0909 412 886',
     availability: 'Sẵn sàng nhận việc sau 2 tuần',
     verifiedScore: 94,
@@ -604,7 +604,7 @@ export const TALENT_POOL_PROFILES: TalentProfile[] = [
     skills: ['Python', 'PyTorch', 'LLM', 'RAG', 'Kubernetes', 'MLOps', 'Vector DB'],
     summary:
       'Chuyên gia triển khai hệ thống gợi ý và trợ lý LLM tiếng Việt độ trễ dưới 280ms; từng dẫn dắt nhóm 6 kỹ sư AI tối ưu doanh thu bán lẻ thêm 19%.',
-    email: 'dangkhoa.ai@viecai-talent.vn',
+    email: 'dangkhoa.ai@viecai.asia',
     phone: '0918 732 509',
     availability: 'Đang mở cơ hội phù hợp',
     verifiedScore: 96,
@@ -621,7 +621,7 @@ export const TALENT_POOL_PROFILES: TalentProfile[] = [
     skills: ['Product Strategy', 'B2B SaaS', 'SQL', 'A/B Testing', 'Agile', 'Fintech'],
     summary:
       'Quản trị sản phẩm ví điện tử và cổng thanh toán QR, tăng tỷ lệ kích hoạt tài khoản 31% trong 2 quý liên tiếp. Tiếng Anh IELTS 7.5.',
-    email: 'hoangminh.pm@viecai-talent.vn',
+    email: 'hoangminh.pm@viecai.asia',
     phone: '0983 611 204',
     availability: 'Có thể phỏng vấn ngay',
     verifiedScore: 91,
@@ -638,7 +638,7 @@ export const TALENT_POOL_PROFILES: TalentProfile[] = [
     skills: ['Growth Marketing', 'CRM', 'GA4', 'Performance Ads', 'Retention', 'AppsFlyer'],
     summary:
       'Quản lý ngân sách tăng trưởng 1,2 tỷ/quý cho ứng dụng tiêu dùng và thương mại điện tử; giảm 28% chi phí thu hút người dùng mới (CAC).',
-    email: 'phuongthao.growth@viecai-talent.vn',
+    email: 'phuongthao.growth@viecai.asia',
     phone: '0935 289 771',
     availability: 'Sẵn sàng làm Hybrid / Remote',
     verifiedScore: 89,
