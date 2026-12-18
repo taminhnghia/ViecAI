@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   PlusCircle,
   Sparkles,
@@ -23,6 +23,18 @@ import {
   Copy,
   Check,
   AlertTriangle,
+  Download,
+  Scale,
+  FileCheck2,
+  ClipboardCheck,
+  Send,
+  Star,
+  Heart,
+  Zap,
+  Package,
+  UserCheck,
+  Ticket,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ApplicationRecord,
@@ -49,16 +61,44 @@ import {
   runHRCopilotScreen,
 } from '../services/aiService';
 import { SafeImage } from './SafeImage';
+import {
+  buildGoogleCalendarUrl,
+  downloadInterviewIcs,
+  generateSmartInterviewSlots,
+} from '../utils/calendarIcs';
+import {
+  CandidateCompareModal,
+  CandidateScorecard,
+  getAverageScorecard,
+  InterviewScorecardModal,
+  OfferLetterModal,
+  QuickTemplatesModal,
+} from './EmployerATSToolsModals';
+import {
+  computeAutoMatchedCandidates,
+  evaluateEmployerPackage,
+  MAX_GRACE_EXTENSIONS,
+} from '../utils/employerPackages';
+import {
+  evaluateVoucherCode,
+  incrementVoucherUsage,
+} from '../utils/promoVouchers';
+import { VatInvoiceModal } from './VatInvoiceModal';
 
 interface EmployerPortalViewProps {
   userProfile: UserProfile | null;
+  isAdmin?: boolean;
+  allPublicJobs?: Job[];
   employerJobs: Job[];
   employerApplications: ApplicationRecord[];
   payments: PaymentRecord[];
   talentUnlocks: TalentUnlockRecord[];
   interviewSchedules: InterviewSchedule[];
   videoScreenings: VideoScreeningSet[];
+  initialSection?: 'applicants' | 'headhunt' | 'video-screen' | 'post' | 'billing';
+  onSectionChange?: (section: 'applicants' | 'headhunt' | 'video-screen' | 'post' | 'billing') => void;
   onRequireAuth: () => void;
+  onRequestEmployerApproval?: () => Promise<void>;
   onPostJob: (jobData: Omit<Job, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateApplicationStatus: (
     app: ApplicationRecord,
@@ -105,13 +145,18 @@ const APP_STATUS_LABELS: Record<ApplicationRecord['status'], string> = {
 
 export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
   userProfile,
+  isAdmin = false,
+  allPublicJobs = [],
   employerJobs,
   employerApplications,
   payments,
   talentUnlocks,
   interviewSchedules,
   videoScreenings,
+  initialSection,
+  onSectionChange,
   onRequireAuth,
+  onRequestEmployerApproval,
   onPostJob,
   onUpdateApplicationStatus,
   onStartChatFromApplication,
@@ -121,15 +166,51 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
   onCreateVideoScreening,
   onSubmitTaxVerification,
 }) => {
-  const [section, setSection] = useState<
+  const [section, setSectionState] = useState<
     'applicants' | 'headhunt' | 'video-screen' | 'post' | 'billing'
-  >('applicants');
+  >(initialSection || 'applicants');
+
+  useEffect(() => {
+    if (initialSection) {
+      setSectionState(initialSection);
+    }
+  }, [initialSection]);
+
+  const setSection = (next: 'applicants' | 'headhunt' | 'video-screen' | 'post' | 'billing') => {
+    setSectionState(next);
+    onSectionChange?.(next);
+  };
   const [atsMode, setAtsMode] = useState<'list' | 'kanban'>('list');
 
-  // AI Candidate Screening Filters
+  // AI Candidate Screening Filters + Favorites/Shortlist
   const [minAiScore, setMinAiScore] = useState(0);
   const [statusFilter, setStatusFilter] = useState<'all' | ApplicationRecord['status']>('all');
   const [candidateSearch, setCandidateSearch] = useState('');
+  const [onlyFavoriteApps, setOnlyFavoriteApps] = useState(false);
+  const [onlyFavoriteTalents, setOnlyFavoriteTalents] = useState(false);
+  const [requestingApproval, setRequestingApproval] = useState(false);
+  const [approvalRequestedMsg, setApprovalRequestedMsg] = useState<string | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('viecai-employer-favorites');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const toggleFavoriteId = (id: string) => {
+    setFavoriteIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev];
+      try {
+        localStorage.setItem('viecai-employer-favorites', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Interview Scheduler Modal State
   const [schedulingApp, setSchedulingApp] = useState<ApplicationRecord | null>(null);
@@ -145,6 +226,45 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
   const [copilotResult, setCopilotResult] = useState<HRCopilotScreenResult | null>(null);
   const [copilotError, setCopilotError] = useState<string | null>(null);
   const [copiedRejection, setCopiedRejection] = useState(false);
+
+  // Offer Letter AI, Candidate Comparison Matrix, Interview Scorecard & Quick Templates
+  const [offerModal, setOfferModal] = useState<{ open: boolean; app: ApplicationRecord | null }>({
+    open: false,
+    app: null,
+  });
+  const [compareAppIds, setCompareAppIds] = useState<string[]>([]);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const [scorecardApp, setScorecardApp] = useState<ApplicationRecord | null>(null);
+  const [templateApp, setTemplateApp] = useState<ApplicationRecord | null>(null);
+  const [scorecards, setScorecards] = useState<Record<string, CandidateScorecard>>(() => {
+    try {
+      const raw = localStorage.getItem('viecai-ats-scorecards');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const handleSaveScorecard = (appId: string, data: CandidateScorecard) => {
+    setScorecards((prev) => {
+      const next = { ...prev, [appId]: data };
+      try {
+        localStorage.setItem('viecai-ats-scorecards', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleCompareCandidate = (appId: string) => {
+    setCompareAppIds((prev) => {
+      if (prev.includes(appId)) return prev.filter((id) => id !== appId);
+      if (prev.length >= 3) return [...prev.slice(1), appId];
+      return [...prev, appId];
+    });
+  };
 
   // Headhunt AI State
   const [headhuntQuery, setHeadhuntQuery] = useState('');
@@ -204,6 +324,7 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
       .filter((a) => {
         if (a.aiMatchScore < minAiScore) return false;
         if (statusFilter !== 'all' && a.status !== statusFilter) return false;
+        if (onlyFavoriteApps && !favoriteIds.includes(a.id)) return false;
         if (q) {
           const hay = `${a.candidateName} ${a.jobTitle} ${(a.candidateSkills || []).join(' ')}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -211,7 +332,67 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
         return true;
       })
       .sort((a, b) => b.aiMatchScore - a.aiMatchScore);
-  }, [employerApplications, minAiScore, statusFilter, candidateSearch]);
+  }, [employerApplications, minAiScore, statusFilter, onlyFavoriteApps, favoriteIds, candidateSearch]);
+
+  const activeJobsCount = useMemo(
+    () => employerJobs.filter((j) => j.status === 'active').length,
+    [employerJobs]
+  );
+  const pkgSnapshot = useMemo(
+    () => evaluateEmployerPackage(userProfile, activeJobsCount, isAdmin),
+    [userProfile, activeJobsCount, isAdmin]
+  );
+  const autoMatchedCandidates = useMemo(() => {
+    const basisJobs = employerJobs.length > 0 ? employerJobs : allPublicJobs.slice(0, 4);
+    return computeAutoMatchedCandidates(basisJobs, TALENT_POOL_PROFILES);
+  }, [employerJobs, allPublicJobs]);
+
+  const favoriteAppsCount = useMemo(
+    () => employerApplications.filter((a) => favoriteIds.includes(a.id)).length,
+    [employerApplications, favoriteIds]
+  );
+  const favoriteTalentsCount = useMemo(
+    () => TALENT_POOL_PROFILES.filter((t) => favoriteIds.includes(t.id)).length,
+    [favoriteIds]
+  );
+  const pendingAppsCount = useMemo(
+    () => employerApplications.filter((a) => a.status === 'pending').length,
+    [employerApplications]
+  );
+  const slaResponseRatePct = useMemo(() => {
+    if (employerApplications.length === 0) return 100;
+    const responded = employerApplications.length - pendingAppsCount;
+    return Math.round((responded / employerApplications.length) * 100);
+  }, [employerApplications.length, pendingAppsCount]);
+
+  const handleExportCsv = () => {
+    if (filteredApps.length === 0) return;
+    const headers = ['Ung vien', 'Email', 'Vi tri', 'Tieu de CV', 'Diem AI (%)', 'Trang thai', 'Ky nang'];
+    const escapeCell = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
+    const rows = filteredApps.map((app) =>
+      [
+        app.candidateName,
+        app.candidateEmail,
+        app.jobTitle,
+        app.cvTitle,
+        app.aiMatchScore,
+        APP_STATUS_LABELS[app.status] || app.status,
+        (app.candidateSkills || []).join('; '),
+      ]
+        .map(escapeCell)
+        .join(',')
+    );
+    const csvContent = `\uFEFF${[headers.map(escapeCell).join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `viecai-ung-vien-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const rankedTalents = useMemo(() => {
     if (!headhuntResult?.matches?.length) {
@@ -384,6 +565,13 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
     }
     setPostError(null);
     setPostMessage(null);
+    if (!pkgSnapshot.canPostJob) {
+      setPostError(
+        pkgSnapshot.blockReason ||
+          'Tài khoản chưa đủ điều kiện đăng tin (chờ duyệt 1 chạm hoặc hết hạn mức gói).'
+      );
+      return;
+    }
     if (title.trim().length < 3 || description.trim().length < 10) {
       setPostError('Vui lòng nhập đầy đủ tiêu đề và mô tả công việc (tối thiểu 10 ký tự).');
       return;
@@ -450,6 +638,37 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
   const selectedPackage =
     RECRUITMENT_PACKAGES.find((p) => p.id === selectedPkgId) || RECRUITMENT_PACKAGES[1];
 
+  const [voucherInput, setVoucherInput] = useState('');
+  const [appliedVoucherCode, setAppliedVoucherCode] = useState('');
+  const [voucherFeedback, setVoucherFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [vatInvoicePayment, setVatInvoicePayment] = useState<PaymentRecord | null>(null);
+  const smartSlots = useMemo(() => generateSmartInterviewSlots(), []);
+
+  const voucherCheck = useMemo(() => {
+    if (!appliedVoucherCode) {
+      return {
+        valid: false,
+        discountVnd: 0,
+        finalAmountVnd: selectedPackage.priceVnd,
+        message: '',
+      };
+    }
+    return evaluateVoucherCode(appliedVoucherCode, selectedPackage.priceVnd);
+  }, [appliedVoucherCode, selectedPackage.priceVnd]);
+
+  const handleApplyVoucher = (codeOverride?: string) => {
+    const code = (codeOverride ?? voucherInput).trim().toUpperCase();
+    setVoucherInput(code);
+    const res = evaluateVoucherCode(code, selectedPackage.priceVnd);
+    if (res.valid) {
+      setAppliedVoucherCode(code);
+      setVoucherFeedback({ ok: true, text: res.message });
+    } else {
+      setAppliedVoucherCode('');
+      setVoucherFeedback({ ok: false, text: res.message });
+    }
+  };
+
   const handleCheckout = async () => {
     if (!userProfile) {
       onRequireAuth();
@@ -457,12 +676,21 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
     }
     setProcessingPay(true);
     try {
+      const finalAmount = voucherCheck.valid ? voucherCheck.finalAmountVnd : selectedPackage.priceVnd;
+      const pkgLabel =
+        voucherCheck.valid && voucherCheck.voucher
+          ? `${selectedPackage.name} (Voucher ${voucherCheck.voucher.code})`
+          : selectedPackage.name;
+
       const receipt = await onCheckoutPackage({
         packageId: selectedPackage.id,
-        packageName: selectedPackage.name,
-        amountVnd: selectedPackage.priceVnd,
+        packageName: pkgLabel,
+        amountVnd: finalAmount,
         method: paymentMethod,
       });
+      if (voucherCheck.valid && voucherCheck.voucher) {
+        incrementVoucherUsage(voucherCheck.voucher.code);
+      }
       setLatestReceipt(receipt);
     } finally {
       setProcessingPay(false);
@@ -471,50 +699,99 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
 
   if (!userProfile) {
     return (
-      <div className="viecai-card rounded-2xl p-12 text-center space-y-4">
-        <Briefcase className="w-10 h-10 text-blue-700 dark:text-blue-400 mx-auto" />
-        <h2 className="text-xl font-bold text-slate-900 dark:text-white">Cổng Nhà tuyển dụng · ATS Kanban & Headhunt AI</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-          Đăng nhập 1 chạm để quản lý quy trình tuyển dụng ATS, tìm kiếm nhân tài chủ động bằng ngôn ngữ tự nhiên AI, phỏng vấn video bất đồng bộ và xác thực MST doanh nghiệp.
-        </p>
-        <button
-          type="button"
-          onClick={onRequireAuth}
-          className="px-5 py-2.5 bg-blue-700 text-white text-sm font-semibold rounded-lg hover:bg-blue-800 shadow-sm shadow-blue-900/20 cursor-pointer"
-        >
-          Đăng nhập Nhà tuyển dụng
-        </button>
+      <div className="space-y-6">
+        <section className="viecai-hero-surface relative rounded-3xl overflow-hidden border border-slate-800/90 p-7 sm:p-10 shadow-xl shadow-slate-950/15">
+          <div className="viecai-hero-grid absolute inset-0 pointer-events-none" />
+          <div className="relative max-w-3xl space-y-4">
+            <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-amber-400">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Không gian Tuyển dụng Pro · ViecAi.asia</span>
+            </p>
+            <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
+              Tuyển đúng người nhanh gấp 3 lần với ATS Kanban, HR Copilot AI & Headhunt chủ động
+            </h1>
+            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+              Đăng tin bằng AI trong 30 giây, tự động chấm điểm CV & gợi ý câu hỏi phỏng vấn theo điểm yếu ứng viên, xác thực MST doanh nghiệp Pro và xuất danh sách rút gọn ra Excel/CSV chỉ 1 chạm.
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={onRequireAuth}
+                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-xl shadow-sm transition-colors cursor-pointer"
+              >
+                Đăng nhập Nhà tuyển dụng 1 chạm
+              </button>
+              <span className="text-xs text-slate-400">
+                Miễn phí đăng tin thử nghiệm · Xác thực MST Pro tăng 2,4x lượt ứng tuyển
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
+          {[
+            {
+              icon: KanbanSquare,
+              title: 'ATS Kanban & Lọc CV AI',
+              desc: 'Kéo thả trạng thái hồ sơ, lọc theo điểm khớp AI, xuất CSV và nhắc SLA Anti-Ghosting 48h.',
+            },
+            {
+              icon: Search,
+              title: 'Headhunt AI Tự nhiên',
+              desc: 'Gõ yêu cầu như "Senior Backend Golang biết K8s ở TP.HCM" để AI xếp hạng ứng viên mở.',
+            },
+            {
+              icon: Video,
+              title: 'Video Screening Bất đồng bộ',
+              desc: 'Gửi bộ 3 câu hỏi quay video 2 phút để sàng lọc kỹ năng giao tiếp trước khi gặp trực tiếp.',
+            },
+            {
+              icon: ShieldCheck,
+              title: 'Soạn JD AI & Xác thực MST',
+              desc: 'Tự sinh mô tả công việc chuẩn SEO, gắn huy hiệu Doanh nghiệp Pro xác thực mã số thuế.',
+            },
+          ].map((item) => (
+            <div
+              key={item.title}
+              className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 space-y-1.5 sm:space-y-2"
+            >
+              <item.icon className="w-4 h-4 sm:w-5 sm:h-5 text-blue-700 dark:text-blue-400" />
+              <h2 className="text-xs sm:text-sm font-bold text-slate-950 dark:text-white leading-snug">{item.title}</h2>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3 sm:line-clamp-none">{item.desc}</p>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+    <div className="space-y-3.5 sm:space-y-6">
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-2.5 sm:gap-4">
         <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
             Cổng Nhà tuyển dụng Pro (ATS & Headhunt AI)
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          <p className="hidden sm:block text-sm text-slate-600 dark:text-slate-400 mt-1">
             Lọc hồ sơ AI theo Kanban, hẹn lịch phỏng vấn tự động, săn nhân tài chủ động, sàng lọc video bất đồng bộ và thanh toán trực tuyến.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg self-start">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg overflow-x-auto no-scrollbar sm:flex-wrap max-w-full self-start">
           {(
             [
-              ['applicants', `ATS & Lọc CV (${employerApplications.length})`],
-              ['headhunt', 'Headhunt AI'],
-              ['video-screen', `Video Screening (${videoScreenings.length})`],
-              ['post', `Đăng tin & MST (${employerJobs.length})`],
-              ['billing', 'Gói & Thanh toán'],
+              ['applicants', `ATS & CV (${employerApplications.length})`],
+              ['headhunt', `AI Phân bổ (${autoMatchedCandidates.length})`],
+              ['video-screen', `Video (${videoScreenings.length})`],
+              ['post', `Đăng tin (${employerJobs.length}/${pkgSnapshot.maxJobSlots})`],
+              ['billing', 'Gói & TT'],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
               onClick={() => setSection(id)}
-              className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === id
                   ? 'bg-white dark:bg-[#0D1424] text-blue-700 dark:text-blue-400 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -526,19 +803,184 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
         </div>
       </div>
 
+      {/* Employer Account Approval Gate & Package Quota Status Banner */}
+      <div
+        className={`rounded-xl sm:rounded-2xl border p-3 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-4 ${
+          !pkgSnapshot.canPostJob
+            ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/70'
+            : pkgSnapshot.lifecycleStatus === 'expiring_soon' ||
+                pkgSnapshot.lifecycleStatus === 'grace_active'
+              ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/50'
+              : 'bg-white dark:bg-[#0D1424] border-slate-200/90 dark:border-slate-800'
+        }`}
+      >
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded ${
+                pkgSnapshot.approvalStatus === 'approved'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : pkgSnapshot.approvalStatus === 'rejected'
+                    ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                    : 'bg-amber-200/80 text-amber-950 dark:bg-amber-900/60 dark:text-amber-200'
+              }`}
+            >
+              {pkgSnapshot.approvalStatus === 'approved' ? (
+                <>
+                  <ShieldCheck className="w-3.5 h-3.5" /> Tài khoản đã duyệt đăng tin
+                </>
+              ) : pkgSnapshot.approvalStatus === 'rejected' ? (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5" /> Cần bổ sung hồ sơ duyệt lại
+                </>
+              ) : (
+                <>
+                  <Zap className="w-3.5 h-3.5" /> Chờ Admin duyệt nhanh 1 chạm
+                </>
+              )}
+            </span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1">
+              <Package className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+              {pkgSnapshot.packageName}
+            </span>
+            <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              · Vị trí: <strong className="text-slate-900 dark:text-white">{pkgSnapshot.usedJobSlots}/{pkgSnapshot.maxJobSlots}</strong>
+            </span>
+            <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              · Hạn: <strong className="text-slate-900 dark:text-white">{pkgSnapshot.expiresDateFormatted}</strong> ({pkgSnapshot.statusLabel})
+            </span>
+            <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              · Gia hạn 3N: <strong>{pkgSnapshot.graceExtensionsUsed}/{MAX_GRACE_EXTENSIONS}</strong>
+            </span>
+          </div>
+          {pkgSnapshot.blockReason && (
+            <p className="text-xs text-amber-950 dark:text-amber-200 font-medium">
+              {pkgSnapshot.blockReason}
+            </p>
+          )}
+          {approvalRequestedMsg && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
+              {approvalRequestedMsg}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {pkgSnapshot.approvalStatus !== 'approved' && onRequestEmployerApproval && (
+            <button
+              type="button"
+              disabled={requestingApproval}
+              onClick={async () => {
+                setRequestingApproval(true);
+                setApprovalRequestedMsg(null);
+                try {
+                  await onRequestEmployerApproval();
+                  setApprovalRequestedMsg(
+                    'Đã gửi yêu cầu duyệt nhanh 1 chạm về Admin CMS. Hệ thống sẽ mở quyền đăng tin ngay khi Admin nhấn Duyệt!'
+                  );
+                } finally {
+                  setRequestingApproval(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              {requestingApproval ? 'Đang gửi yêu cầu...' : 'Gửi yêu cầu duyệt nhanh 1 chạm'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSection('billing')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            Nâng cấp / Gia hạn gói
+          </button>
+        </div>
+      </div>
+
+      {/* Executive Live Recruiting KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => setSection('post')}
+          className="text-left viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 rounded-2xl p-4 space-y-1 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-slate-500 dark:text-slate-400">Tin đang mở tuyển</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 dark:text-white">
+            {activeJobsCount}{' '}
+            <span className="text-xs font-sans font-medium text-slate-500 dark:text-slate-400">
+              / {employerJobs.length} tổng tin
+            </span>
+          </div>
+          <div className="text-xs font-semibold text-blue-700 dark:text-blue-400">
+            + Đăng tin mới bằng AI →
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setSection('applicants');
+            setStatusFilter('pending');
+          }}
+          className="text-left viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-amber-500/70 rounded-2xl p-4 space-y-1 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-slate-500 dark:text-slate-400">Hồ sơ chờ duyệt (&lt;48h)</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+            {pendingAppsCount}{' '}
+            <span className="text-xs font-sans font-medium text-slate-500 dark:text-slate-400">
+              / {employerApplications.length} hồ sơ
+            </span>
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {pendingAppsCount > 0 ? 'Bấm để lọc danh sách chờ duyệt' : 'Đã xử lý hết hồ sơ mới'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSection('applicants')}
+          className="text-left viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 rounded-2xl p-4 space-y-1 transition-colors cursor-pointer"
+        >
+          <div className="text-xs text-slate-500 dark:text-slate-400">Lịch phỏng vấn đã đặt</div>
+          <div className="text-2xl font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400">
+            {interviewSchedules.length}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Đồng bộ thông báo trực tiếp ứng viên
+          </div>
+        </button>
+
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Tỷ lệ phản hồi Anti-Ghosting</div>
+          <div
+            className={`text-2xl font-extrabold font-mono tabular-nums ${
+              slaResponseRatePct >= 90
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-amber-600 dark:text-amber-400'
+            }`}
+          >
+            {slaResponseRatePct}%
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {slaResponseRatePct >= 90
+              ? 'Đạt chuẩn huy hiệu HR Phản hồi siêu tốc'
+              : 'Phản hồi thêm hồ sơ để đạt chuẩn ≥90%'}
+          </div>
+        </div>
+      </div>
+
       {/* SECTION 1: ATS Pipeline (List / Kanban) + HR Copilot + Anti-Ghosting SLA */}
       {section === 'applicants' && (
         <div className="space-y-5">
-          {employerApplications.filter((a) => a.status === 'pending').length > 0 && (
+          {pendingAppsCount > 0 && (
             <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-amber-950 dark:text-amber-200">
                 <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
                 <span>
                   <strong>Cam kết Anti-Ghosting SLA 48h:</strong> Bạn có{' '}
-                  <strong className="font-mono">
-                    {employerApplications.filter((a) => a.status === 'pending').length}
-                  </strong>{' '}
-                  hồ sơ mới nộp đang chờ phản hồi. Duy trì tỷ lệ phản hồi &ge;90% để giữ huy hiệu <em>HR Phản hồi siêu tốc</em>.
+                  <strong className="font-mono tabular-nums">{pendingAppsCount}</strong> hồ sơ mới nộp đang chờ phản hồi. Duy trì tỷ lệ phản hồi &ge;90% để giữ huy hiệu <em>HR Phản hồi siêu tốc</em>.
                 </span>
               </div>
               <button
@@ -551,9 +993,9 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
             </div>
           )}
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-            <div className="md:col-span-4">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+          <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+            <div className="md:col-span-3">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Tìm ứng viên / kỹ năng
               </label>
               <input
@@ -561,17 +1003,17 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
                 value={candidateSearch}
                 onChange={(e) => setCandidateSearch(e.target.value)}
                 placeholder="Tên ứng viên, React, Golang..."
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 rounded-lg focus:outline-none focus:border-blue-600"
               />
             </div>
             <div className="md:col-span-3">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Trạng thái tuyển dụng
               </label>
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as any)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-blue-600"
               >
                 <option value="all">Tất cả trạng thái</option>
                 {Object.entries(APP_STATUS_LABELS).map(([k, v]) => (
@@ -582,9 +1024,11 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
               </select>
             </div>
             <div className="md:col-span-3">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Ngưỡng lọc AI:{' '}
-                <span className="font-mono tabular-nums text-emerald-700">{minAiScore}%</span>
+                <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {minAiScore}%
+                </span>
               </label>
               <input
                 type="range"
@@ -596,13 +1040,46 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
                 className="w-full accent-blue-700 mt-1.5"
               />
             </div>
-            <div className="md:col-span-2 flex justify-end">
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="md:col-span-3 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setOnlyFavoriteApps((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  onlyFavoriteApps
+                    ? 'bg-rose-600 border-rose-600 text-white'
+                    : 'bg-white dark:bg-[#090E1A] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-500'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${onlyFavoriteApps ? 'fill-white' : 'text-rose-500'}`} />
+                Yêu thích ({favoriteAppsCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOfferModal({ open: true, app: null })}
+                title="Soạn Thư mời nhận việc (Offer Letter) bằng AI"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-300 hover:border-amber-500 rounded-lg transition-colors cursor-pointer"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                Tạo Offer AI
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={filteredApps.length === 0}
+                title="Xuất danh sách ứng viên đang lọc ra file Excel/CSV"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-600 rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                Xuất CSV
+              </button>
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setAtsMode('list')}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-                    atsMode === 'list' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    atsMode === 'list'
+                      ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   <List className="w-3.5 h-3.5" />
@@ -612,7 +1089,9 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
                   type="button"
                   onClick={() => setAtsMode('kanban')}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-                    atsMode === 'kanban' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    atsMode === 'kanban'
+                      ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   <KanbanSquare className="w-3.5 h-3.5" />
@@ -622,18 +1101,73 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
             </div>
           </div>
 
+          {compareAppIds.length > 0 && (
+            <div className="bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-blue-950 dark:text-blue-200">
+                <Scale className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                <span>
+                  Đang chọn <strong className="font-mono tabular-nums">{compareAppIds.length}/3</strong> ứng viên vào bảng so sánh cạnh nhau.
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCompareAppIds([])}
+                  className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300 hover:underline font-semibold cursor-pointer"
+                >
+                  Bỏ chọn
+                </button>
+                <button
+                  type="button"
+                  disabled={compareAppIds.length < 2}
+                  onClick={() => setCompareModalOpen(true)}
+                  className="px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  So sánh {compareAppIds.length} ứng viên →
+                </button>
+              </div>
+            </div>
+          )}
+
           {interviewSchedules.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                <CalendarClock className="w-4 h-4 text-emerald-700" />
+            <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <CalendarClock className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                 Lịch phỏng vấn đã đặt ({interviewSchedules.length})
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {interviewSchedules.slice(0, 6).map((s) => (
-                  <div key={s.id} className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
-                    <div className="font-bold text-slate-900">{s.candidateName}</div>
-                    <div className="text-slate-600 truncate">{s.jobTitle}</div>
-                    <div className="font-mono text-emerald-700 font-semibold">{s.scheduledAt}</div>
+                  <div
+                    key={s.id}
+                    className="p-3 bg-slate-50 dark:bg-[#090E1A] border border-slate-200 dark:border-slate-800 rounded-xl text-xs space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 dark:text-white truncate">{s.candidateName}</div>
+                        <div className="text-slate-600 dark:text-slate-400 truncate">{s.jobTitle}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadInterviewIcs({
+                            title: s.jobTitle,
+                            companyName: s.companyName || companyName,
+                            candidateName: s.candidateName,
+                            scheduledAtText: s.scheduledAt,
+                            locationOrLink: s.meetingLinkOrAddress,
+                            notes: s.notes,
+                          })
+                        }
+                        title="Tải file lịch .ics thêm vào Google Calendar / Outlook"
+                        className="inline-flex items-center gap-1 px-2 py-1 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-400 font-semibold rounded-lg hover:border-blue-600 shrink-0 cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        .ics
+                      </button>
+                    </div>
+                    <div className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
+                      {s.scheduledAt}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -641,24 +1175,26 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
           )}
 
           {filteredApps.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
-              <Users className="w-8 h-8 text-slate-300 mx-auto" />
-              <div className="text-sm font-semibold text-slate-900">Chưa có hồ sơ ứng tuyển nào khớp bộ lọc</div>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
+            <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center space-y-3">
+              <Users className="w-8 h-8 text-slate-400 mx-auto" />
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                Chưa có hồ sơ ứng tuyển nào khớp bộ lọc
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 Hãy đăng tin tuyển dụng mới hoặc sử dụng tab Headhunt AI để chủ động tìm kiếm ứng viên đã xác thực kỹ năng.
               </p>
-              <div className="flex justify-center gap-2.5">
+              <div className="flex flex-wrap justify-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => setSection('post')}
-                  className="px-4 py-2 bg-blue-700 text-white text-xs font-semibold rounded-lg hover:bg-blue-800 cursor-pointer"
+                  className="px-4 py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
                 >
                   Đăng tin tuyển dụng
                 </button>
                 <button
                   type="button"
                   onClick={() => setSection('headhunt')}
-                  className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer"
+                  className="px-4 py-2 bg-[#090E1A] dark:bg-slate-800 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer"
                 >
                   Săn nhân tài Headhunt AI
                 </button>
@@ -668,77 +1204,159 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
             <div className="space-y-4">
               {filteredApps.map((app) => {
                 const isTerminal = app.status === 'offered' || app.status === 'rejected';
+                const isCompared = compareAppIds.includes(app.id);
+                const avgScore = getAverageScorecard(scorecards[app.id]);
+                const notesCount = scorecards[app.id]?.notes?.length || 0;
                 return (
                   <div
                     key={app.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                    className={`viecai-card bg-white dark:bg-[#0D1424] border rounded-2xl p-5 space-y-4 ${
+                      isCompared
+                        ? 'border-blue-600 dark:border-blue-500 ring-1 ring-blue-600/20'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
                   >
-                    <div className="space-y-2 flex-1">
-                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                        <h3 className="text-base font-bold text-slate-900">{app.candidateName}</h3>
-                        <span className="text-xs text-slate-500">{app.candidateEmail}</span>
-                        <span className="text-xs font-bold font-mono tabular-nums text-emerald-700">
-                          Điểm tương thích AI: {app.aiMatchScore}%
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-600">
-                        Ứng tuyển vị trí: <strong className="text-slate-900">{app.jobTitle}</strong> · CV: {app.cvTitle}
-                      </div>
-                      {app.candidateSkills && app.candidateSkills.length > 0 && (
-                        <div className="text-xs text-slate-500">
-                          Kỹ năng: {app.candidateSkills.join(' · ')}
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                      <div className="space-y-2 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                          <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                            {app.candidateName}
+                          </h3>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {app.candidateEmail}
+                          </span>
+                          <span className="text-xs font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                            Điểm tương thích AI: {app.aiMatchScore}%
+                          </span>
+                          {avgScore !== null && (
+                            <span className="inline-flex items-center gap-1 text-xs font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                              Scorecard {avgScore}/5
+                              {notesCount > 0 ? ` (${notesCount} ghi chú)` : ''}
+                            </span>
+                          )}
                         </div>
-                      )}
-                      {app.aiMatchReasons && app.aiMatchReasons.length > 0 && (
-                        <div className="text-xs text-emerald-900 bg-emerald-50/70 border border-emerald-200/70 rounded-lg px-3 py-2">
-                          <strong>AI đánh giá: </strong>
-                          {app.aiMatchReasons.join(' • ')}
+                        <div className="text-xs text-slate-600 dark:text-slate-300">
+                          Ứng tuyển vị trí:{' '}
+                          <strong className="text-slate-900 dark:text-white">{app.jobTitle}</strong> · CV:{' '}
+                          {app.cvTitle}
                         </div>
-                      )}
+                        {app.candidateSkills && app.candidateSkills.length > 0 && (
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            Kỹ năng: {app.candidateSkills.join(' · ')}
+                          </div>
+                        )}
+                        {app.aiMatchReasons && app.aiMatchReasons.length > 0 && (
+                          <div className="text-xs text-emerald-900 dark:text-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/70 dark:border-emerald-800/70 rounded-xl px-3 py-2">
+                            <strong>AI đánh giá: </strong>
+                            {app.aiMatchReasons.join(' • ')}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <select
+                          value={app.status}
+                          disabled={isTerminal}
+                          onChange={(e) =>
+                            onUpdateApplicationStatus(app, e.target.value as ApplicationRecord['status'])
+                          }
+                          aria-label="Cập nhật trạng thái hồ sơ"
+                          className="px-3 py-2 text-xs font-semibold bg-white dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:text-slate-500"
+                        >
+                          {Object.entries(APP_STATUS_LABELS).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenHRCopilot(app)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          HR Copilot AI
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSchedulingApp(app)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                          Đặt lịch PV
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onStartChatFromApplication(app)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#090E1A] dark:bg-slate-800 rounded-lg hover:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          Chat
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <select
-                        value={app.status}
-                        disabled={isTerminal}
-                        onChange={(e) =>
-                          onUpdateApplicationStatus(app, e.target.value as ApplicationRecord['status'])
-                        }
-                        aria-label="Cập nhật trạng thái hồ sơ"
-                        className="px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg disabled:bg-slate-100 disabled:text-slate-500"
-                      >
-                        {Object.entries(APP_STATUS_LABELS).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-
+                    {/* Pro HR Collaboration & Decision Bar */}
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800/90 text-xs">
                       <button
                         type="button"
-                        onClick={() => handleOpenHRCopilot(app)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                        onClick={() => toggleFavoriteId(app.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold border transition-colors cursor-pointer ${
+                          favoriteIds.includes(app.id)
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-rose-500'
+                        }`}
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        HR Copilot AI
+                        <Heart
+                          className={`w-3.5 h-3.5 ${
+                            favoriteIds.includes(app.id) ? 'fill-white' : 'text-rose-500'
+                          }`}
+                        />
+                        {favoriteIds.includes(app.id) ? 'Trong DS Yêu thích / Xem xét' : 'Yêu thích / Xem xét'}
                       </button>
 
                       <button
                         type="button"
-                        onClick={() => setSchedulingApp(app)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                        onClick={() => toggleCompareCandidate(app.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold border transition-colors cursor-pointer ${
+                          isCompared
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
+                        }`}
                       >
-                        <CalendarClock className="w-3.5 h-3.5 text-emerald-700" />
-                        Đặt lịch PV
+                        <Scale className="w-3.5 h-3.5" />
+                        {isCompared ? 'Đã chọn so sánh' : 'So sánh ứng viên'}
                       </button>
 
                       <button
                         type="button"
-                        onClick={() => onStartChatFromApplication(app)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                        onClick={() => setScorecardApp(app)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold border bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-500 transition-colors cursor-pointer"
                       >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        Chat
+                        <ClipboardCheck className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        {avgScore !== null ? `Phiếu điểm (${avgScore}/5)` : 'Chấm điểm PV & Ghi chú'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTemplateApp(app)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold border bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600 transition-colors cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                        Mẫu tin nhắn nhanh
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOfferModal({ open: true, app })}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold border bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:border-amber-500 transition-colors cursor-pointer"
+                      >
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        Soạn Thư Offer AI
                       </button>
                     </div>
                   </div>
@@ -878,71 +1496,191 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
             {headhuntError && <div className="text-xs text-red-300">{headhuntError}</div>}
           </form>
 
+          {/* Auto-Matched Candidate Distribution Feed + Favorites Shortlist */}
+          <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 dark:text-blue-400">
+                  <UserCheck className="w-4 h-4" />
+                  Hồ sơ Ứng viên AI Tự động Matching & Phân bổ ({autoMatchedCandidates.length})
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Hệ thống tự động đối chiếu kỹ năng, địa điểm & cấp bậc của ứng viên trên ViecAi.asia và phân bổ ngay vào danh sách đề xuất cho các vị trí bạn đang tuyển.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOnlyFavoriteTalents((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors shrink-0 cursor-pointer ${
+                  onlyFavoriteTalents
+                    ? 'bg-rose-600 border-rose-600 text-white'
+                    : 'bg-slate-50 dark:bg-[#090E1A] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-500'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${onlyFavoriteTalents ? 'fill-white' : 'text-rose-500'}`} />
+                Danh sách Yêu thích / Xem xét ({favoriteTalentsCount})
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {autoMatchedCandidates
+                .filter((item) => !onlyFavoriteTalents || favoriteIds.includes(item.talent.id))
+                .map((item) => {
+                  const unlocked = unlockedSet.has(item.talent.id);
+                  const isFav = favoriteIds.includes(item.talent.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`p-4 rounded-xl border flex flex-col justify-between gap-3.5 transition-colors ${
+                        isFav
+                          ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/70'
+                          : 'bg-slate-50/70 dark:bg-[#090E1A] border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <SafeImage
+                              src={item.talent.avatar}
+                              alt={unlocked ? item.talent.fullName : item.talent.maskedName}
+                              className="w-12 h-12 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {unlocked ? item.talent.fullName : item.talent.maskedName}
+                              </div>
+                              <div className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
+                                {item.talent.roleTitle}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {item.talent.location} · {item.talent.experienceYears} năm KN · {item.talent.expectedSalary}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-mono tabular-nums font-bold shrink-0">
+                            Khớp {item.matchScore}%
+                          </span>
+                        </div>
+
+                        <div className="text-xs bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/70 dark:border-blue-900/60 rounded-lg px-3 py-2 text-blue-950 dark:text-blue-200">
+                          <strong>Tự phân bổ cho tin:</strong> {item.matchedJobTitle}
+                          <div className="text-[11px] text-blue-800/80 dark:text-blue-300/90 mt-0.5">
+                            {item.matchReason} · Kỹ năng khớp: {item.matchedSkills.join(' · ')}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-200/80 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => toggleFavoriteId(item.talent.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                            isFav
+                              ? 'bg-rose-600 border-rose-600 text-white'
+                              : 'bg-white dark:bg-[#0D1424] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-500'
+                          }`}
+                        >
+                          <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white' : 'text-rose-500'}`} />
+                          {isFav ? 'Đang xem xét (Yêu thích)' : 'Đưa vào Yêu thích'}
+                        </button>
+
+                        {unlocked ? (
+                          <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                            {item.talent.phone} · {item.talent.email}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleUnlock(item.talent)}
+                            disabled={unlockingId === item.talent.id}
+                            className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg disabled:opacity-60 cursor-pointer"
+                          >
+                            {unlockingId === item.talent.id ? 'Đang mở khóa...' : 'Mở khóa liên hệ'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {rankedTalents.map(({ talent, matchScore, reason }) => {
+            {rankedTalents
+              .filter(({ talent }) => !onlyFavoriteTalents || favoriteIds.includes(talent.id))
+              .map(({ talent, matchScore, reason }) => {
               const unlocked = unlockedSet.has(talent.id);
+              const isFav = favoriteIds.includes(talent.id);
               return (
                 <div
                   key={talent.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+                  className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-3">
                     <div className="flex items-start gap-3.5">
                       <SafeImage
                         src={talent.avatar}
                         alt={unlocked ? talent.fullName : talent.maskedName}
-                        className="w-14 h-14 rounded-full object-cover border border-slate-200 shrink-0"
+                        className="w-14 h-14 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline justify-between gap-2">
-                          <h3 className="text-base font-bold text-slate-900 truncate">
+                          <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
                             {unlocked ? talent.fullName : talent.maskedName}
                           </h3>
-                          <span className="text-xs font-mono font-bold text-emerald-700 shrink-0">
+                          <span className="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
                             AI {matchScore}%
                           </span>
                         </div>
-                        <div className="text-xs font-semibold text-slate-700 mt-0.5">{talent.roleTitle}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mt-0.5">{talent.roleTitle}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           {talent.location} · {talent.experienceYears} năm KN · Kỳ vọng {talent.expectedSalary}
                         </div>
                       </div>
                     </div>
 
-                    <p className="text-xs text-slate-600 leading-relaxed">{talent.summary}</p>
-                    <div className="text-xs text-slate-500">Kỹ năng: {talent.skills.join(' · ')}</div>
-                    <div className="text-xs text-emerald-900 bg-emerald-50/70 border border-emerald-200/70 rounded-lg px-3 py-2">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{talent.summary}</p>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Kỹ năng: {talent.skills.join(' · ')}</div>
+                    <div className="text-xs text-emerald-900 dark:text-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/70 dark:border-emerald-800/70 rounded-lg px-3 py-2">
                       {reason}
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                    {unlocked ? (
-                      <div className="text-xs space-y-0.5">
-                        <div className="font-semibold text-emerald-800 inline-flex items-center gap-1">
-                          <Unlock className="w-3.5 h-3.5" /> Đã mở khóa liên hệ
-                        </div>
-                        <div className="font-mono text-slate-800">
-                          {talent.phone} · {talent.email}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-xs text-slate-500 inline-flex items-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 text-slate-400" />
-                        Thông tin liên hệ đang bảo mật
-                      </div>
-                    )}
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleFavoriteId(talent.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        isFav
+                          ? 'bg-rose-600 border-rose-600 text-white'
+                          : 'bg-slate-50 dark:bg-[#090E1A] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-500'
+                      }`}
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white' : 'text-rose-500'}`} />
+                      {isFav ? 'Đã yêu thích' : 'Yêu thích'}
+                    </button>
 
-                    {!unlocked && (
-                      <button
-                        type="button"
-                        onClick={() => handleUnlock(talent)}
-                        disabled={unlockingId === talent.id}
-                        className="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg disabled:opacity-60 cursor-pointer"
-                      >
-                        {unlockingId === talent.id ? 'Đang mở khóa...' : 'Mở khóa liên hệ (1 Credit)'}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {unlocked ? (
+                        <div className="text-xs space-y-0.5 text-right">
+                          <div className="font-semibold text-emerald-800 dark:text-emerald-400 inline-flex items-center gap-1">
+                            <Unlock className="w-3.5 h-3.5" /> Đã mở khóa
+                          </div>
+                          <div className="font-mono text-slate-800 dark:text-slate-200">
+                            {talent.phone} · {talent.email}
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleUnlock(talent)}
+                          disabled={unlockingId === talent.id}
+                          className="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg disabled:opacity-60 cursor-pointer"
+                        >
+                          {unlockingId === talent.id ? 'Đang mở khóa...' : 'Mở khóa liên hệ (1 Credit)'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -1254,14 +1992,21 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Hạn mức tin: <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-200">{pkgSnapshot.usedJobSlots}/{pkgSnapshot.maxJobSlots}</strong> vị trí · Hạn gói: <strong className="font-mono tabular-nums">{pkgSnapshot.expiresDateFormatted}</strong>
+              </div>
               <button
                 type="submit"
-                disabled={posting}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-700 text-white text-sm font-semibold rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                disabled={posting || !pkgSnapshot.canPostJob}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-700 text-white text-sm font-semibold rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" />
-                {posting ? 'Đang xuất bản tin...' : 'Xuất bản tin tuyển dụng'}
+                {posting
+                  ? 'Đang xuất bản tin...'
+                  : !pkgSnapshot.canPostJob
+                    ? 'Cần duyệt 1 chạm / Gia hạn gói'
+                    : 'Xuất bản tin tuyển dụng'}
               </button>
             </div>
           </form>
@@ -1415,7 +2160,7 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3.5">
               <div className="flex items-center justify-between text-sm">
                 <span className="text-slate-600 dark:text-slate-400">Gói dịch vụ</span>
                 <span className="font-bold text-slate-900 dark:text-white">{selectedPackage.name}</span>
@@ -1424,10 +2169,67 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
                 <span className="text-slate-600 dark:text-slate-400">Phương thức</span>
                 <span className="font-semibold text-slate-900 dark:text-white uppercase">{paymentMethod}</span>
               </div>
+
+              {/* Promo Voucher Input */}
+              <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                    <Ticket className="w-3.5 h-3.5 text-amber-600" />
+                    Mã Voucher ưu đãi
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {['VIECAI20', 'PRO500K'].map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => handleApplyVoucher(code)}
+                        className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-200 cursor-pointer"
+                      >
+                        {code}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={voucherInput}
+                    onChange={(e) => setVoucherInput(e.target.value.toUpperCase())}
+                    placeholder="Nhập mã (VD: VIECAI20)"
+                    className="flex-1 px-3 py-1.5 text-xs font-mono uppercase bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleApplyVoucher()}
+                    className="px-3 py-1.5 bg-slate-900 dark:bg-blue-600 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
+                  >
+                    Áp dụng
+                  </button>
+                </div>
+                {voucherFeedback && (
+                  <div
+                    className={`text-[11px] font-medium ${
+                      voucherFeedback.ok
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {voucherFeedback.text}
+                  </div>
+                )}
+              </div>
+
+              {voucherCheck.valid && (
+                <div className="flex items-center justify-between text-xs text-emerald-700 dark:text-emerald-400 font-mono">
+                  <span>Giảm giá Voucher ({voucherCheck.voucher?.code})</span>
+                  <span className="font-bold">-{voucherCheck.discountVnd.toLocaleString('vi-VN')} ₫</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Tổng thanh toán (đã gồm VAT)</span>
+                <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Tổng thanh toán (gồm VAT 8%)</span>
                 <span className="text-lg font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400">
-                  {selectedPackage.priceVnd.toLocaleString('vi-VN')} ₫
+                  {(voucherCheck.valid ? voucherCheck.finalAmountVnd : selectedPackage.priceVnd).toLocaleString('vi-VN')} ₫
                 </span>
               </div>
 
@@ -1446,10 +2248,19 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
               </button>
 
               {latestReceipt && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-950 space-y-1">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                    Thanh toán thành công!
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-950 space-y-1.5">
+                  <div className="font-bold flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                      Thanh toán thành công!
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setVatInvoicePayment(latestReceipt)}
+                      className="px-2 py-1 rounded bg-emerald-700 text-white text-[11px] font-bold hover:bg-emerald-800 cursor-pointer"
+                    >
+                      Xuất VAT PDF
+                    </button>
                   </div>
                   <div className="font-mono">Mã GD: {latestReceipt.transactionRef}</div>
                 </div>
@@ -1458,30 +2269,43 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
           </div>
 
           {payments.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-              <h3 className="text-base font-bold text-slate-900">Lịch sử giao dịch của bạn</h3>
+            <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Lịch sử giao dịch & Hóa đơn VAT ({payments.length})
+              </h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead>
-                    <tr className="border-b border-slate-200 text-xs text-slate-500">
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
                       <th className="py-2 pr-4 font-semibold">Mã giao dịch</th>
                       <th className="py-2 pr-4 font-semibold">Gói dịch vụ</th>
                       <th className="py-2 pr-4 font-semibold">Cổng TT</th>
                       <th className="py-2 pr-4 font-semibold">Trạng thái</th>
-                      <th className="py-2 text-right font-semibold">Số tiền</th>
+                      <th className="py-2 pr-4 text-right font-semibold">Số tiền</th>
+                      <th className="py-2 text-right font-semibold">Hóa đơn</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {payments.map((p) => (
                       <tr key={p.id}>
-                        <td className="py-2.5 pr-4 font-mono text-xs text-slate-700">{p.transactionRef}</td>
-                        <td className="py-2.5 pr-4 font-medium text-slate-900">{p.packageName}</td>
-                        <td className="py-2.5 pr-4 text-xs uppercase text-slate-600">{p.method}</td>
-                        <td className="py-2.5 pr-4 text-xs font-semibold text-emerald-700">
+                        <td className="py-2.5 pr-4 font-mono text-xs text-slate-700 dark:text-slate-300">{p.transactionRef}</td>
+                        <td className="py-2.5 pr-4 font-medium text-xs text-slate-900 dark:text-white">{p.packageName}</td>
+                        <td className="py-2.5 pr-4 text-xs uppercase text-slate-600 dark:text-slate-400">{p.method}</td>
+                        <td className="py-2.5 pr-4 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                           {p.status === 'paid' ? 'Đã thanh toán' : p.status}
                         </td>
-                        <td className="py-2.5 text-right font-mono tabular-nums font-bold text-slate-900">
+                        <td className="py-2.5 pr-4 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                           {p.amountVnd.toLocaleString('vi-VN')} ₫
+                        </td>
+                        <td className="py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setVatInvoicePayment(p)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <FileCheck2 className="w-3.5 h-3.5" />
+                            VAT PDF
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -1514,6 +2338,28 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                Chọn nhanh 3 khung giờ rảnh gợi ý (1 chạm)
+              </label>
+              <div className="grid grid-cols-1 gap-1.5">
+                {smartSlots.map((slot) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => setSchDateTime(slot)}
+                    className={`text-left px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                      schDateTime === slot
+                        ? 'bg-blue-50 border-blue-600 text-blue-800 font-bold'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-400'
+                    }`}
+                  >
+                    {slot}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -1562,16 +2408,59 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={savingSch}
-              className="w-full py-2.5 bg-blue-700 text-white text-xs font-semibold rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
-            >
-              {savingSch ? 'Đang gửi thư mời...' : 'Xác nhận đặt lịch & Gửi thông báo ứng viên'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={savingSch}
+                className="flex-1 py-2.5 bg-blue-700 text-white text-xs font-semibold rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+              >
+                {savingSch ? 'Đang gửi thư mời...' : 'Đặt lịch & Nhắc trước 30p'}
+              </button>
+              <a
+                href={buildGoogleCalendarUrl({
+                  title: schedulingApp.jobTitle,
+                  companyName: schedulingApp.companyName || companyName,
+                  candidateName: schedulingApp.candidateName,
+                  scheduledAtText: schDateTime,
+                  locationOrLink: schLocation,
+                  notes: schNotes,
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1 px-3 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Google Cal
+              </a>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadInterviewIcs({
+                    title: schedulingApp.jobTitle,
+                    companyName: schedulingApp.companyName || companyName,
+                    candidateName: schedulingApp.candidateName,
+                    scheduledAtText: schDateTime,
+                    locationOrLink: schLocation,
+                    notes: schNotes,
+                  })
+                }
+                className="inline-flex items-center justify-center gap-1 px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                .ics
+              </button>
+            </div>
           </form>
         </div>
       )}
+
+      {/* Printable VAT 8% Invoice Modal */}
+      <VatInvoiceModal
+        payment={vatInvoicePayment}
+        defaultTaxCode={taxCode || '0316892451'}
+        defaultEmail={userProfile?.email || 'ketoan@doanhnghiep.vn'}
+        onClose={() => setVatInvoicePayment(null)}
+      />
 
       {/* HR Copilot Explainable AI Screening Modal */}
       {copilotApp && (
@@ -1715,6 +2604,55 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
             ) : null}
           </div>
         </div>
+      )}
+
+      {/* AI Formal Offer Letter Generator Modal */}
+      {offerModal.open && (
+        <OfferLetterModal
+          application={offerModal.app}
+          defaultCompanyName={companyName}
+          onClose={() => setOfferModal({ open: false, app: null })}
+          onMarkOffered={async (app) => {
+            await onUpdateApplicationStatus(app, 'offered');
+          }}
+        />
+      )}
+
+      {/* Side-by-Side Candidate Comparison Matrix Modal */}
+      {compareModalOpen && (
+        <CandidateCompareModal
+          applications={employerApplications.filter((a) => compareAppIds.includes(a.id))}
+          scorecards={scorecards}
+          statusLabels={APP_STATUS_LABELS}
+          onClose={() => setCompareModalOpen(false)}
+          onSchedule={(app) => setSchedulingApp(app)}
+          onOffer={(app) => setOfferModal({ open: true, app })}
+          onChat={(app) => {
+            void onStartChatFromApplication(app);
+          }}
+        />
+      )}
+
+      {/* Interview Scorecard & Internal Team Notes Modal */}
+      {scorecardApp && (
+        <InterviewScorecardModal
+          application={scorecardApp}
+          initialData={scorecards[scorecardApp.id]}
+          defaultAuthor={userProfile?.displayName || 'HR / Tech Lead'}
+          onSave={handleSaveScorecard}
+          onClose={() => setScorecardApp(null)}
+        />
+      )}
+
+      {/* HR Quick Message Templates Modal */}
+      {templateApp && (
+        <QuickTemplatesModal
+          application={templateApp}
+          onClose={() => setTemplateApp(null)}
+          onOpenChat={(app) => {
+            void onStartChatFromApplication(app);
+          }}
+        />
       )}
     </div>
   );

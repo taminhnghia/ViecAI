@@ -19,12 +19,23 @@ import {
   Printer,
   Clock,
   FileText,
+  Scale,
+  EyeOff,
+  ShieldCheck,
+  Plus,
+  Trash2,
+  Download,
+  Award,
+  TrendingUp,
+  QrCode,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ApplicationRecord,
   AssessmentRecord,
   CVDocument,
   InterviewSchedule,
+  Job,
   UserProfile,
 } from '../types';
 import {
@@ -35,15 +46,83 @@ import {
   reviewLaborContractWithAI,
   SalaryNegotiationResult,
 } from '../services/aiService';
-import { SAMPLE_VIETNAM_CONTRACT } from '../data/seedData';
+import { SAMPLE_VIETNAM_CONTRACT, SEED_COMPANIES } from '../data/seedData';
+import { buildGoogleCalendarUrl, downloadInterviewIcs } from '../utils/calendarIcs';
+import { SalaryRadarView } from './SalaryRadarView';
+import { PublicPortfolioQRCard } from './PublicPortfolioQRCard';
 
 export type CareerToolsTab =
   | 'salary'
+  | 'radar'
+  | 'qr-portfolio'
+  | 'offers'
+  | 'incognito'
   | 'labor-finance'
   | 'contract'
   | 'passport'
   | 'roadmap'
   | 'kanban';
+
+interface OfferJournalItem {
+  id: string;
+  companyName: string;
+  roleTitle: string;
+  monthlyGrossM: number;
+  salaryMonths: number;
+  annualBonusM: number;
+  monthlyAllowanceM: number;
+  annualEsopM: number;
+  remoteDaysPerWeek: number;
+  cultureScore: number;
+  notes: string;
+}
+
+interface IncognitoSettings {
+  enabled: boolean;
+  hideRealName: boolean;
+  hideCurrentCompany: boolean;
+  onlyVerifiedMst: boolean;
+  blockedCompanies: string[];
+  aliasLabel: string;
+}
+
+const DEFAULT_OFFER_JOURNAL: OfferJournalItem[] = [
+  {
+    id: 'offer_1',
+    companyName: 'VNG Cloud / ZaloPay',
+    roleTitle: 'Senior Product Engineer',
+    monthlyGrossM: 48,
+    salaryMonths: 13.5,
+    annualBonusM: 35,
+    monthlyAllowanceM: 2.5,
+    annualEsopM: 40,
+    remoteDaysPerWeek: 2,
+    cultureScore: 4.5,
+    notes: 'BHXH full lương, PVI cho gia đình, MacBook Pro M4.',
+  },
+  {
+    id: 'offer_2',
+    companyName: 'Fintech Startup (Series B)',
+    roleTitle: 'Tech Lead Frontend',
+    monthlyGrossM: 55,
+    salaryMonths: 13,
+    annualBonusM: 20,
+    monthlyAllowanceM: 1.5,
+    annualEsopM: 80,
+    remoteDaysPerWeek: 3,
+    cultureScore: 4.2,
+    notes: 'Lương cứng cao, ESOP vesting 4 năm, linh hoạt Hybrid.',
+  },
+];
+
+const DEFAULT_INCOGNITO: IncognitoSettings = {
+  enabled: true,
+  hideRealName: true,
+  hideCurrentCompany: true,
+  onlyVerifiedMst: true,
+  blockedCompanies: ['Công ty Hiện tại của tôi (Ví dụ)'],
+  aliasLabel: 'Ứng viên Senior · Ẩn danh #VN2026',
+};
 
 interface CareerToolsViewProps {
   userProfile: UserProfile | null;
@@ -51,6 +130,7 @@ interface CareerToolsViewProps {
   interviewSchedules: InterviewSchedule[];
   userCVs?: CVDocument[];
   assessments?: AssessmentRecord[];
+  jobs?: Job[];
   initialTab?: CareerToolsTab;
   onRequireAuth: () => void;
   onGoToJobs: () => void;
@@ -149,6 +229,7 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
   interviewSchedules,
   userCVs = [],
   assessments = [],
+  jobs = [],
   initialTab,
   onRequireAuth,
   onGoToJobs,
@@ -214,6 +295,116 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
   const [roadmapLoading, setRoadmapLoading] = useState(false);
   const [roadmap, setRoadmap] = useState<CareerRoadmapResult | null>(null);
   const [roadmapError, setRoadmapError] = useState<string | null>(null);
+
+  // Offer Journal & Total Comp Comparator (persisted in localStorage)
+  const [offerJournal, setOfferJournal] = useState<OfferJournalItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('viecai-offer-journal');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_OFFER_JOURNAL;
+    } catch {
+      return DEFAULT_OFFER_JOURNAL;
+    }
+  });
+  const [newOfferCompany, setNewOfferCompany] = useState('');
+  const [newOfferRole, setNewOfferRole] = useState('');
+  const [newOfferGross, setNewOfferGross] = useState(45);
+  const [newOfferMonths, setNewOfferMonths] = useState(13);
+  const [newOfferBonus, setNewOfferBonus] = useState(25);
+  const [newOfferAllowance, setNewOfferAllowance] = useState(2);
+  const [newOfferEsop, setNewOfferEsop] = useState(0);
+  const [newOfferRemote, setNewOfferRemote] = useState(2);
+  const [newOfferCulture, setNewOfferCulture] = useState(4.3);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('viecai-offer-journal', JSON.stringify(offerJournal));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [offerJournal]);
+
+  // Incognito Job Search Privacy State (persisted in localStorage)
+  const [incognito, setIncognito] = useState<IncognitoSettings>(() => {
+    try {
+      const raw = localStorage.getItem('viecai-incognito-settings');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === 'object' ? { ...DEFAULT_INCOGNITO, ...parsed } : DEFAULT_INCOGNITO;
+    } catch {
+      return DEFAULT_INCOGNITO;
+    }
+  });
+  const [blockInput, setBlockInput] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('viecai-incognito-settings', JSON.stringify(incognito));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [incognito]);
+
+  const evaluatedOffers = useMemo(() => {
+    return offerJournal.map((o) => {
+      const monthlyCalc = calculateGrossToNet(o.monthlyGrossM * 1_000_000, region, dependents);
+      const baseAnnualGross = o.monthlyGrossM * 1_000_000 * o.salaryMonths;
+      const annualAllowances = o.monthlyAllowanceM * 1_000_000 * 12;
+      const annualBonusVnd = o.annualBonusM * 1_000_000;
+      const annualEsopVnd = o.annualEsopM * 1_000_000;
+      const totalAnnualGross = baseAnnualGross + annualBonusVnd + annualAllowances + annualEsopVnd;
+      // Marginal PIT estimate on extra months + bonus
+      const extraTaxableCash = Math.max(0, o.salaryMonths - 12) * o.monthlyGrossM * 1_000_000 + annualBonusVnd;
+      const extraPit = Math.round(extraTaxableCash * 0.2);
+      const totalAnnualNetCash = Math.round(
+        monthlyCalc.net * 12 + Math.max(0, extraTaxableCash - extraPit) + annualAllowances
+      );
+      const totalCompWithEsop = totalAnnualNetCash + annualEsopVnd;
+      return {
+        ...o,
+        monthlyNet: monthlyCalc.net,
+        totalAnnualGross,
+        totalAnnualNetCash,
+        totalCompWithEsop,
+        avgMonthlyNetCash: Math.round(totalAnnualNetCash / 12),
+      };
+    });
+  }, [offerJournal, region, dependents]);
+
+  const bestOfferId = useMemo(() => {
+    if (evaluatedOffers.length === 0) return null;
+    return [...evaluatedOffers].sort((a, b) => b.totalCompWithEsop - a.totalCompWithEsop)[0].id;
+  }, [evaluatedOffers]);
+
+  const handleAddOffer = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newOfferCompany.trim() || !newOfferRole.trim()) return;
+    const item: OfferJournalItem = {
+      id: `offer_${Date.now()}`,
+      companyName: newOfferCompany.trim(),
+      roleTitle: newOfferRole.trim(),
+      monthlyGrossM: Math.max(5, Number(newOfferGross) || 30),
+      salaryMonths: Math.max(12, Number(newOfferMonths) || 13),
+      annualBonusM: Math.max(0, Number(newOfferBonus) || 0),
+      monthlyAllowanceM: Math.max(0, Number(newOfferAllowance) || 0),
+      annualEsopM: Math.max(0, Number(newOfferEsop) || 0),
+      remoteDaysPerWeek: Math.min(5, Math.max(0, Number(newOfferRemote) || 0)),
+      cultureScore: Math.min(5, Math.max(1, Number(newOfferCulture) || 4)),
+      notes: 'Vừa thêm vào Nhật ký Offer ViecAi.asia',
+    };
+    setOfferJournal((prev) => [...prev.slice(0, 3), item]);
+    setNewOfferCompany('');
+    setNewOfferRole('');
+  };
+
+  const handleAddBlockedCompany = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setIncognito((prev) => {
+      if (prev.blockedCompanies.some((c) => c.toLowerCase() === clean.toLowerCase())) return prev;
+      return { ...prev, blockedCompanies: [...prev.blockedCompanies, clean] };
+    });
+    setBlockInput('');
+  };
 
   const salaryBreakdown = useMemo(() => {
     const vnd = Math.max(0, Number(salaryInputM) || 0) * 1_000_000;
@@ -365,6 +556,10 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
 
   const tabs: { id: CareerToolsTab; label: string; icon: React.ReactNode }[] = [
     { id: 'salary', label: 'Gross ↔ Net', icon: <Calculator className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" /> },
+    { id: 'radar', label: 'Radar Lương P90', icon: <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> },
+    { id: 'qr-portfolio', label: 'Thẻ QR & Portfolio', icon: <QrCode className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" /> },
+    { id: 'offers', label: `So sánh Offer (${offerJournal.length})`, icon: <Scale className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> },
+    { id: 'incognito', label: incognito.enabled ? 'Ẩn danh (Bật)' : 'Ẩn danh', icon: <EyeOff className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> },
     { id: 'labor-finance', label: 'OT · BHTN · Tháng 13', icon: <Coins className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" /> },
     { id: 'contract', label: 'Soi Hợp đồng AI', icon: <FileWarning className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" /> },
     { id: 'passport', label: 'Skill Passport', icon: <BadgeCheck className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" /> },
@@ -1422,9 +1617,48 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {interviewSchedules.map((sch) => (
-                      <div key={sch.id} className="p-3.5 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg space-y-1 text-xs">
-                        <div className="font-bold text-slate-900 dark:text-white">{sch.jobTitle} — {sch.companyName}</div>
-                        <div className="font-mono text-emerald-800 dark:text-emerald-300 font-semibold">{sch.scheduledAt}</div>
+                      <div key={sch.id} className="p-3.5 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg space-y-2 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-slate-900 dark:text-white">{sch.jobTitle} — {sch.companyName}</div>
+                            <div className="font-mono tabular-nums text-emerald-800 dark:text-emerald-300 font-semibold mt-0.5">{sch.scheduledAt}</div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <a
+                              href={buildGoogleCalendarUrl({
+                                title: sch.jobTitle,
+                                companyName: sch.companyName,
+                                candidateName: sch.candidateName,
+                                scheduledAtText: sch.scheduledAt,
+                                locationOrLink: sch.meetingLinkOrAddress,
+                                notes: sch.notes,
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded-lg whitespace-nowrap"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              Google Cal
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadInterviewIcs({
+                                  title: sch.jobTitle,
+                                  companyName: sch.companyName,
+                                  candidateName: sch.candidateName,
+                                  scheduledAtText: sch.scheduledAt,
+                                  locationOrLink: sch.meetingLinkOrAddress,
+                                  notes: sch.notes,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-white dark:bg-[#0D1424] border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 font-semibold rounded-lg hover:bg-emerald-100/70 whitespace-nowrap cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              .ics
+                            </button>
+                          </div>
+                        </div>
                         <div className="text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                           {sch.mode === 'online_meet' ? <Video className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <MapPin className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />}
                           <span className="truncate">{sch.meetingLinkOrAddress}</span>
@@ -1488,6 +1722,410 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
             </>
           )}
         </div>
+      )}
+
+      {/* TAB: Offer Journal & Total Comp Comparator */}
+      {tab === 'offers' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Add New Offer Form */}
+            <form
+              onSubmit={handleAddOffer}
+              className="lg:col-span-4 viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
+            >
+              <div>
+                <h2 className="text-base font-bold text-slate-950 dark:text-white flex items-center gap-2">
+                  <Scale className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  Thêm Offer vào Nhật ký so sánh
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Tự quy đổi lương Net + tháng 13 + thưởng KPI + ESOP để tính tổng thu nhập thực nhận cả năm (Total Comp).
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Công ty *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newOfferCompany}
+                    onChange={(e) => setNewOfferCompany(e.target.value)}
+                    placeholder="VD: MoMo, Grab, Shopee..."
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Vị trí nhận việc *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newOfferRole}
+                    onChange={(e) => setNewOfferRole(e.target.value)}
+                    placeholder="VD: Senior Backend Engineer"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Lương Gross/tháng (Tr)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      step={1}
+                      value={newOfferGross}
+                      onChange={(e) => setNewOfferGross(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Số tháng lương/năm</label>
+                    <input
+                      type="number"
+                      min={12}
+                      max={18}
+                      step={0.5}
+                      value={newOfferMonths}
+                      onChange={(e) => setNewOfferMonths(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Thưởng KPI/Signing (Tr/năm)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={5}
+                      value={newOfferBonus}
+                      onChange={(e) => setNewOfferBonus(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Phụ cấp/tháng (Tr)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={newOfferAllowance}
+                      onChange={(e) => setNewOfferAllowance(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">ESOP/năm (Tr)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10}
+                      value={newOfferEsop}
+                      onChange={(e) => setNewOfferEsop(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">WFH (ngày/tuần)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={newOfferRemote}
+                      onChange={(e) => setNewOfferRemote(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Văn hóa (1–5)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5}
+                      step={0.1}
+                      value={newOfferCulture}
+                      onChange={(e) => setNewOfferCulture(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Thêm vào bảng so sánh (tối đa 4)
+              </button>
+            </form>
+
+            {/* Total Comp Comparison Matrix */}
+            <div className="lg:col-span-8 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {evaluatedOffers.map((item) => {
+                  const isBest = item.id === bestOfferId && evaluatedOffers.length > 1;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`viecai-card rounded-2xl p-5 border space-y-3 ${
+                        isBest
+                          ? 'bg-blue-50/40 dark:bg-blue-950/25 border-blue-600 dark:border-blue-500'
+                          : 'bg-white dark:bg-[#0D1424] border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          {isBest && (
+                            <div className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 dark:text-amber-400 mb-0.5">
+                              <Award className="w-3.5 h-3.5" />
+                              Tối ưu Tổng thu nhập năm (Total Comp)
+                            </div>
+                          )}
+                          <h3 className="text-base font-bold text-slate-950 dark:text-white">{item.companyName}</h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">{item.roleTitle}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setOfferJournal((prev) => prev.filter((o) => o.id !== item.id))}
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
+                          aria-label="Xóa offer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">Tổng thực nhận/năm (Cash)</div>
+                          <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                            {Math.round(item.totalAnnualNetCash / 1_000_000).toLocaleString('vi-VN')} Tr
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            ≈ {Math.round(item.avgMonthlyNetCash / 1_000_000)} Tr Net/tháng
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Comp (+ ESOP)</div>
+                          <div className="text-lg font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                            {Math.round(item.totalCompWithEsop / 1_000_000).toLocaleString('vi-VN')} Tr
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Gross: {item.monthlyGrossM}Tr × {item.salaryMonths}T
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
+                          <span>Thưởng: {item.annualBonusM}Tr</span>
+                          <span aria-hidden="true">·</span>
+                          <span>Phụ cấp: {item.monthlyAllowanceM}Tr/T</span>
+                          <span aria-hidden="true">·</span>
+                          <span>ESOP: {item.annualEsopM}Tr/N</span>
+                        </div>
+                        <div className="text-slate-500 dark:text-slate-400">
+                          Remote {item.remoteDaysPerWeek} ngày/tuần · Văn hóa {item.cultureScore}/5 ★
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: Incognito Job Search (Anti-Current-Boss Privacy Mode) */}
+      {tab === 'incognito' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7 viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-950 dark:text-white flex items-center gap-2">
+                  <EyeOff className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                  Chế độ Tìm việc Ẩn danh (Chống sếp & HR công ty hiện tại thấy)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Tự động ẩn hồ sơ của bạn khỏi danh sách doanh nghiệp bị chặn, đồng thời vẫn nhận lời mời phỏng vấn từ HR đã xác thực MST.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIncognito((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  incognito.enabled
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {incognito.enabled ? 'Đang BẬT Ẩn danh' : 'Đang TẮT'}
+              </button>
+            </div>
+
+            {/* Granular Privacy Switches */}
+            <div className="space-y-3 text-xs">
+              {[
+                {
+                  key: 'hideRealName' as const,
+                  title: 'Ẩn họ tên thật & ảnh đại diện khi HR tìm kiếm Headhunt',
+                  desc: `Hiển thị bí danh "${incognito.aliasLabel}" cho tới khi bạn chấp nhận lời mời phỏng vấn.`,
+                },
+                {
+                  key: 'hideCurrentCompany' as const,
+                  title: 'Che tên công ty đang làm việc hiện tại trên bản xem trước CV',
+                  desc: 'Tự thay bằng mô tả ngành (VD: "Công ty Công nghệ Quy mô 500+ nhân sự").',
+                },
+                {
+                  key: 'onlyVerifiedMst' as const,
+                  title: 'Chỉ cho phép Doanh nghiệp Pro đã xác thực MST gửi lời mời',
+                  desc: 'Chặn tài khoản tuyển dụng chưa định danh hoặc trung gian môi giới spam.',
+                },
+              ].map((opt) => (
+                <label
+                  key={opt.key}
+                  className="flex items-start justify-between gap-4 p-3.5 rounded-xl bg-slate-50 dark:bg-[#090E1A] border border-slate-200/80 dark:border-slate-800 cursor-pointer"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900 dark:text-white">{opt.title}</div>
+                    <div className="text-slate-500 dark:text-slate-400 mt-0.5">{opt.desc}</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={incognito[opt.key]}
+                    onChange={(e) =>
+                      setIncognito((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                    }
+                    className="mt-1 w-4 h-4 accent-emerald-600 shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
+
+            {/* Company Blocklist Manager */}
+            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Danh sách Doanh nghiệp bị chặn xem hồ sơ ({incognito.blockedCompanies.length})
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAddBlockedCompany(blockInput);
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={blockInput}
+                  onChange={(e) => setBlockInput(e.target.value)}
+                  placeholder="Nhập tên công ty hiện tại, tên miền hoặc MST..."
+                  className="flex-1 px-3 py-2 text-sm bg-white dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#090E1A] dark:bg-blue-600 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer"
+                >
+                  Chặn ngay
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Chặn nhanh doanh nghiệp trên sàn:</span>
+                {SEED_COMPANIES.slice(0, 4).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => handleAddBlockedCompany(c.name)}
+                    className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 hover:border-blue-600 text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    + {c.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                {incognito.blockedCompanies.map((comp) => (
+                  <div
+                    key={comp}
+                    className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-red-50/50 dark:bg-red-950/25 border border-red-200/70 dark:border-red-900/50 text-xs"
+                  >
+                    <span className="font-semibold text-slate-900 dark:text-white">{comp}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setIncognito((prev) => ({
+                          ...prev,
+                          blockedCompanies: prev.blockedCompanies.filter((x) => x !== comp),
+                        }))
+                      }
+                      className="text-red-700 dark:text-red-400 hover:underline font-semibold cursor-pointer"
+                    >
+                      Bỏ chặn
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Live Visibility Preview */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-red-700 dark:text-red-400">
+                Góc nhìn của Sếp / Công ty bị chặn
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#090E1A] border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1.5">
+                <EyeOff className="w-6 h-6 text-slate-400 mx-auto" />
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {incognito.enabled
+                    ? 'Hồ sơ hoàn toàn vô hình trước danh sách chặn'
+                    : 'Cảnh báo: Chế độ Ẩn danh đang TẮT'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {incognito.enabled
+                    ? `${incognito.blockedCompanies.length} công ty bị chặn sẽ không thấy CV, Skill Passport hay trạng thái tìm việc của bạn.`
+                    : 'Bật chế độ Ẩn danh để ngăn công ty hiện tại thấy bạn đang mở tìm việc.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="viecai-card bg-white dark:bg-[#0D1424] border border-emerald-200/80 dark:border-emerald-800/70 rounded-2xl p-5 space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4" />
+                Góc nhìn của HR Pro đã xác thực MST
+              </div>
+              <div className="p-4 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/60 space-y-2 text-xs">
+                <div className="font-bold text-sm text-slate-950 dark:text-white">
+                  {incognito.enabled && incognito.hideRealName
+                    ? incognito.aliasLabel
+                    : userProfile?.displayName || 'Ứng viên ViecAi.asia'}
+                </div>
+                <div className="text-slate-600 dark:text-slate-300">
+                  {userProfile?.headline || 'Senior Fullstack Engineer'} ·{' '}
+                  {incognito.enabled && incognito.hideCurrentCompany
+                    ? 'Đang làm tại Doanh nghiệp Công nghệ (Đã ẩn tên)'
+                    : 'Hiển thị công ty hiện tại'}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  Kỹ năng nổi bật: {passportSkills.slice(0, 5).join(' · ')}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {tab === 'radar' && <SalaryRadarView jobs={jobs} onGoToJobs={onGoToJobs} />}
+
+      {tab === 'qr-portfolio' && (
+        <PublicPortfolioQRCard
+          userProfile={userProfile}
+          userCVs={userCVs}
+          assessments={assessments}
+          onRequireAuth={onRequireAuth}
+        />
       )}
     </div>
   );

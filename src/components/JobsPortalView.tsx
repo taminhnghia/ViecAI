@@ -26,10 +26,16 @@ import {
   Command,
   BadgeCheck,
   Star,
+  Bookmark,
+  ShieldAlert,
+  Highlighter,
+  Flame,
+  GraduationCap,
 } from 'lucide-react';
 import {
   AIJobRecommendation,
   ApplicationRecord,
+  AssessmentRecord,
   CVDocument,
   Company,
   InterviewSchedule,
@@ -44,13 +50,18 @@ import {
   VIETNAM_LOCATIONS,
 } from '../data/seedData';
 import {
+  JDRedFlagResult,
   MatchAnalysisResult,
   TailoredCVResult,
   analyzeCandidateJobMatch,
+  detectJDRedFlags,
   getAIJobRecommendations,
   tailorCVForJob,
 } from '../services/aiService';
 import { SafeImage } from './SafeImage';
+import { computeCandidateDistributionSummary } from '../utils/employerPackages';
+import { JobSwipeDeckModal } from './JobSwipeDeckModal';
+import { SkillGapRoadmapModal } from './SkillGapRoadmapModal';
 
 interface JobsPortalViewProps {
   jobs: Job[];
@@ -82,6 +93,9 @@ interface JobsPortalViewProps {
   onGoToCVBuilder: () => void;
   onPracticeJobInterview: (job: Job) => void;
   onOpenSkillPassport: () => void;
+  onOpenKanban?: () => void;
+  onToggleAutoMatch?: (enabled: boolean) => Promise<void>;
+  onSaveAssessment?: (record: Omit<AssessmentRecord, 'id' | 'createdAt'>) => Promise<void>;
 }
 
 const WORK_MODE_LABELS: Record<Job['workMode'], string> = {
@@ -154,6 +168,9 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   onGoToCVBuilder,
   onPracticeJobInterview,
   onOpenSkillPassport,
+  onOpenKanban,
+  onToggleAutoMatch,
+  onSaveAssessment,
 }) => {
   const [keyword, setKeyword] = useState('');
   const [location, setLocation] = useState('Tất cả địa điểm');
@@ -163,6 +180,18 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   const [minSalary, setMinSalary] = useState<number>(0);
   const [onlyUrgent, setOnlyUrgent] = useState(false);
   const [onlyHighResponse, setOnlyHighResponse] = useState(false);
+  const [onlySaved, setOnlySaved] = useState(false);
+  const [onlyApplied, setOnlyApplied] = useState(false);
+  const [savedJobIds, setSavedJobIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('viecai-saved-jobs');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [hideChecklist, setHideChecklist] = useState(false);
   const [sortBy, setSortBy] = useState<'newest' | 'salary' | 'ai' | 'response'>('newest');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [layoutMode, setLayoutMode] = useState<'split' | 'grid'>('split');
@@ -186,6 +215,12 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   const [tailorError, setTailorError] = useState<string | null>(null);
   const [copiedHrMsg, setCopiedHrMsg] = useState(false);
 
+  // JD Red-Flag Detector & Live CV-to-JD Keyword Highlighting
+  const [redFlagResult, setRedFlagResult] = useState<JDRedFlagResult | null>(null);
+  const [scanningRedFlags, setScanningRedFlags] = useState(false);
+  const [redFlagError, setRedFlagError] = useState<string | null>(null);
+  const [highlightKeywords, setHighlightKeywords] = useState(true);
+
   // Quick Apply form
   const [selectedCvId, setSelectedCvId] = useState<string>('');
   const [coverLetter, setCoverLetter] = useState('');
@@ -195,6 +230,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   // Side-by-Side Job Comparator (up to 3 jobs)
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [swipeOpen, setSwipeOpen] = useState(false);
+  const [roadmapJob, setRoadmapJob] = useState<Job | null>(null);
 
   const activeJobs = useMemo(
     () => jobs.filter((j) => j.status === 'active'),
@@ -206,9 +243,11 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     if (!externalFilterPreset) return;
     if (externalFilterPreset.keyword !== undefined) setKeyword(externalFilterPreset.keyword);
     if (externalFilterPreset.location) setLocation(externalFilterPreset.location);
+    if (externalFilterPreset.category) setCategory(externalFilterPreset.category);
     if (externalFilterPreset.workMode) setWorkMode(externalFilterPreset.workMode);
     if (externalFilterPreset.minSalary !== undefined) setMinSalary(externalFilterPreset.minSalary);
     if (externalFilterPreset.onlyUrgent !== undefined) setOnlyUrgent(externalFilterPreset.onlyUrgent);
+    if (externalFilterPreset.onlySaved !== undefined) setOnlySaved(externalFilterPreset.onlySaved);
     if (externalFilterPreset.selectedJobId) {
       setActiveJobId(externalFilterPreset.selectedJobId);
       setLayoutMode('split');
@@ -217,6 +256,20 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     if (el) el.scrollIntoView({ behavior: 'smooth' });
     onConsumeFilterPreset?.();
   }, [externalFilterPreset, onConsumeFilterPreset]);
+
+  const [autoMatchLocal, setAutoMatchLocal] = useState<boolean>(
+    userProfile?.autoMatchEnabled !== false
+  );
+  useEffect(() => {
+    if (userProfile) {
+      setAutoMatchLocal(userProfile.autoMatchEnabled !== false);
+    }
+  }, [userProfile]);
+
+  const distributionSummary = useMemo(
+    () => computeCandidateDistributionSummary(userProfile, userCVs, activeJobs, companies),
+    [userProfile, userCVs, activeJobs, companies]
+  );
 
   const filteredJobs = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -246,6 +299,12 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       if (onlyHighResponse && (job.responseRatePct ?? 90) < 90) {
         return false;
       }
+      if (onlySaved && !savedJobIds.includes(job.id)) {
+        return false;
+      }
+      if (onlyApplied && !appliedJobIds.has(job.id)) {
+        return false;
+      }
       return true;
     });
 
@@ -259,7 +318,23 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       }
       return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
     });
-  }, [activeJobs, keyword, location, category, level, workMode, minSalary, onlyUrgent, onlyHighResponse, sortBy, aiRecs]);
+  }, [
+    activeJobs,
+    keyword,
+    location,
+    category,
+    level,
+    workMode,
+    minSalary,
+    onlyUrgent,
+    onlyHighResponse,
+    onlySaved,
+    onlyApplied,
+    savedJobIds,
+    appliedJobIds,
+    sortBy,
+    aiRecs,
+  ]);
 
   const selectedJob = useMemo(() => {
     if (!filteredJobs.length) return null;
@@ -279,6 +354,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       setMatchError(null);
       setTailorResult(null);
       setTailorError(null);
+      setRedFlagResult(null);
+      setRedFlagError(null);
       setApplySuccessJobId(null);
       setCoverLetter('');
     }
@@ -291,6 +368,19 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       if (prev.includes(jobId)) return prev.filter((id) => id !== jobId);
       if (prev.length >= 3) return [...prev.slice(1), jobId];
       return [...prev, jobId];
+    });
+  };
+
+  const toggleSaveJob = (jobId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setSavedJobIds((prev) => {
+      const next = prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId];
+      try {
+        localStorage.setItem('viecai-saved-jobs', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
     });
   };
 
@@ -350,6 +440,79 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     } finally {
       setAnalyzingMatch(false);
     }
+  };
+
+  const handleDetectRedFlags = async (job: Job) => {
+    setScanningRedFlags(true);
+    setRedFlagError(null);
+    try {
+      const res = await detectJDRedFlags(job);
+      setRedFlagResult(res);
+    } catch (err) {
+      setRedFlagError(err instanceof Error ? err.message : 'Không thể soi Red-Flag tin tuyển dụng.');
+    } finally {
+      setScanningRedFlags(false);
+    }
+  };
+
+  // Candidate skill source for instant Live CV <-> JD Keyword Highlighting
+  const activeCandidateSkillInfo = useMemo(() => {
+    const chosenCv = userCVs.find((c) => c.id === selectedCvId) || userCVs[0];
+    if (chosenCv?.skills?.length) {
+      return {
+        sourceLabel: `CV "${chosenCv.title}"`,
+        skills: chosenCv.skills,
+      };
+    }
+    if (userProfile?.skills?.length) {
+      return {
+        sourceLabel: 'Hồ sơ cá nhân',
+        skills: userProfile.skills,
+      };
+    }
+    return {
+      sourceLabel: 'Bộ kỹ năng mẫu (tạo CV để cá nhân hóa)',
+      skills: ['React', 'TypeScript', 'Node.js', 'SQL', 'Product Management', 'Figma', 'Tailwind CSS'],
+    };
+  }, [userCVs, selectedCvId, userProfile]);
+
+  const isSkillMatched = (jdSkill: string, candSkills: string[]) => {
+    const target = jdSkill.trim().toLowerCase();
+    return candSkills.some((cs) => {
+      const c = cs.trim().toLowerCase();
+      return c === target || c.includes(target) || target.includes(c);
+    });
+  };
+
+  const renderHighlightedText = (text: string, jdSkills: string[], candSkills: string[]): React.ReactNode => {
+    if (!highlightKeywords || !text || jdSkills.length === 0) return text;
+    const escaped = jdSkills
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+      .sort((a, b) => b.length - a.length)
+      .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (escaped.length === 0) return text;
+
+    const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+    const parts = text.split(regex);
+    return parts.map((part, idx) => {
+      const matchedJd = jdSkills.find((s) => s.toLowerCase() === part.toLowerCase());
+      if (!matchedJd) return <React.Fragment key={idx}>{part}</React.Fragment>;
+      const hasIt = isSkillMatched(matchedJd, candSkills);
+      return (
+        <mark
+          key={idx}
+          title={hasIt ? 'Bạn đã có kỹ năng này trong CV' : 'Kỹ năng JD yêu cầu — chưa thấy trong CV của bạn'}
+          className={`px-1 py-0.5 rounded font-semibold ${
+            hasIt
+              ? 'bg-emerald-100/90 dark:bg-emerald-950/80 text-emerald-900 dark:text-emerald-300'
+              : 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300'
+          }`}
+        >
+          {part}
+        </mark>
+      );
+    });
   };
 
   const handleTailorCV = async (job: Job) => {
@@ -419,7 +582,61 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     setMinSalary(0);
     setOnlyUrgent(false);
     setOnlyHighResponse(false);
+    setOnlySaved(false);
+    setOnlyApplied(false);
   };
+
+  const hasActiveFilters =
+    Boolean(keyword.trim()) ||
+    location !== 'Tất cả địa điểm' ||
+    category !== 'Tất cả ngành nghề' ||
+    level !== 'Tất cả cấp bậc' ||
+    workMode !== 'all' ||
+    minSalary > 0 ||
+    onlyUrgent ||
+    onlyHighResponse ||
+    onlySaved ||
+    onlyApplied;
+
+  const readinessSteps = [
+    {
+      id: 'cv',
+      done: userCVs.length > 0,
+      title: 'Tạo hoặc tải CV chuẩn ATS',
+      detail: userCVs.length > 0 ? `Đã có ${userCVs.length} CV sẵn sàng nộp` : 'Mất 60 giây với AI Builder',
+      cta: userCVs.length > 0 ? 'Quản lý CV' : 'Tạo CV AI ngay',
+      onClick: onGoToCVBuilder,
+    },
+    {
+      id: 'discover',
+      done: savedJobIds.length > 0 || Object.keys(aiRecs).length > 0,
+      title: 'Đo độ khớp AI & Lưu việc mục tiêu',
+      detail:
+        savedJobIds.length > 0
+          ? `Đã lưu ${savedJobIds.length} việc để so sánh`
+          : 'Để AI xếp hạng việc phù hợp nhất với bạn',
+      cta: loadingRecs ? 'Đang quét AI...' : 'Gợi ý việc AI',
+      onClick: handleRunAIRecommendations,
+    },
+    {
+      id: 'apply',
+      done: candidateApplications.length > 0,
+      title: 'Ứng tuyển 1 chạm & Theo dõi Kanban',
+      detail:
+        candidateApplications.length > 0
+          ? `${candidateApplications.length} đơn đang theo dõi phản hồi HR`
+          : 'Không lo bị ghost nhờ SLA phản hồi 48h',
+      cta: candidateApplications.length > 0 && onOpenKanban ? 'Mở Kanban' : 'Xem việc phù hợp',
+      onClick: () => {
+        if (candidateApplications.length > 0 && onOpenKanban) {
+          onOpenKanban();
+        } else {
+          document.getElementById('job-feed')?.scrollIntoView({ behavior: 'smooth' });
+        }
+      },
+    },
+  ];
+  const readinessCompletedCount = readinessSteps.filter((s) => s.done).length;
 
   const topMatchedJob = useMemo(() => {
     const entries = Object.values(aiRecs) as AIJobRecommendation[];
@@ -550,11 +767,30 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
 
             <button
               type="button"
+              onClick={() => handleDetectRedFlags(job)}
+              disabled={scanningRedFlags}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-red-200 dark:border-red-900/70 bg-red-50/60 dark:bg-red-950/30 text-red-800 dark:text-red-300 text-xs font-semibold rounded-xl hover:border-red-500 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {scanningRedFlags ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+              {scanningRedFlags ? 'Đang soi JD...' : 'Soi Red-Flag JD'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => onPracticeJobInterview(job)}
               className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:border-blue-600 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Video className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
               Luyện phỏng vấn đúng JD
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRoadmapJob(job)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 text-xs font-semibold rounded-xl hover:border-emerald-500 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              Lộ trình 14N bù kỹ năng
             </button>
 
             <button
@@ -565,8 +801,107 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               <MessageSquare className="w-3.5 h-3.5" />
               Chat HR
             </button>
+
+            <button
+              type="button"
+              onClick={() => toggleSaveJob(job.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 border text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
+                savedJobIds.includes(job.id)
+                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-400 dark:border-amber-600 text-amber-800 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-amber-500'
+              }`}
+            >
+              <Bookmark className={`w-3.5 h-3.5 ${savedJobIds.includes(job.id) ? 'fill-amber-500 text-amber-500' : ''}`} />
+              {savedJobIds.includes(job.id) ? 'Đã lưu' : 'Lưu tin'}
+            </button>
           </div>
         </div>
+
+        {/* AI JD Red-Flag Detector Panel */}
+        {redFlagError && (
+          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl px-3.5 py-2.5">
+            {redFlagError}
+          </p>
+        )}
+
+        {redFlagResult && (
+          <div className="bg-slate-50/90 dark:bg-[#090E1A] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  Báo cáo Soi Red-Flag & Độ minh bạch JD
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{redFlagResult.verdict}</p>
+              </div>
+              <div className="text-right">
+                <span
+                  className={`text-xl font-extrabold font-mono tabular-nums ${
+                    redFlagResult.trustScore >= 80
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : redFlagResult.trustScore >= 60
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {redFlagResult.trustScore}/100
+                </span>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Độ minh bạch</div>
+              </div>
+            </div>
+
+            {redFlagResult.salaryRealismNote && (
+              <div className="text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl p-3">
+                <strong className="text-slate-900 dark:text-white">Đánh giá dải lương: </strong>
+                {redFlagResult.salaryRealismNote}
+              </div>
+            )}
+
+            {redFlagResult.redFlags?.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-red-700 dark:text-red-400">
+                  Điểm cần làm rõ trước khi nhận việc ({redFlagResult.redFlags.length})
+                </div>
+                {redFlagResult.redFlags.map((flag, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 bg-white dark:bg-[#0D1424] border border-red-200/80 dark:border-red-900/60 rounded-xl text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">{flag.issue}</span>
+                      <span
+                        className={`font-semibold uppercase text-[10px] ${
+                          flag.severity === 'high'
+                            ? 'text-red-600 dark:text-red-400'
+                            : flag.severity === 'medium'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Mức {flag.severity === 'high' ? 'Cao' : flag.severity === 'medium' ? 'Trung bình' : 'Nhẹ'}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-400">{flag.evidence}</p>
+                    <p className="text-blue-800 dark:text-blue-300 pt-0.5">
+                      <strong>Gợi ý hỏi HR:</strong> &ldquo;{flag.questionToAskHR}&rdquo;
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {redFlagResult.greenFlags?.length > 0 && (
+              <div className="text-xs space-y-1">
+                <div className="font-bold text-emerald-700 dark:text-emerald-400">Điểm minh bạch uy tín</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-slate-700 dark:text-slate-300">
+                  {redFlagResult.greenFlags.map((g, idx) => (
+                    <li key={idx}>{g}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 1-Click AI JD-to-CV Tailoring Result Panel */}
         {tailorError && (
@@ -693,18 +1028,66 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
           </div>
         )}
 
+        {/* Live CV-to-JD Skill Keyword Match & Highlighter Bar */}
+        {(job.skills?.length ?? 0) > 0 && (() => {
+          const jdSkills = job.skills || [];
+          const matched = jdSkills.filter((s) => isSkillMatched(s, activeCandidateSkillInfo.skills));
+          const missing = jdSkills.filter((s) => !isSkillMatched(s, activeCandidateSkillInfo.skills));
+          return (
+            <div className="bg-slate-50/85 dark:bg-[#090E1A]/90 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                    <Highlighter className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                    Đối chiếu từ khóa CV ↔ JD:
+                  </span>
+                  <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                    Khớp {matched.length}/{jdSkills.length} kỹ năng
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">({activeCandidateSkillInfo.sourceLabel})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHighlightKeywords((v) => !v)}
+                  className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  {highlightKeywords ? 'Tắt tô sáng trong JD' : 'Bật tô sáng trong JD'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                {matched.length > 0 && (
+                  <div className="text-emerald-800 dark:text-emerald-300">
+                    <span className="font-semibold">✓ Đã có: </span>
+                    <span>{matched.join(' · ')}</span>
+                  </div>
+                )}
+                {missing.length > 0 && (
+                  <div className="text-amber-800 dark:text-amber-300">
+                    <span className="font-semibold">+ Còn thiếu: </span>
+                    <span>{missing.join(' · ')}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Full Job Description */}
         <div className="space-y-4 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
           <div>
             <h4 className="font-bold text-slate-900 dark:text-white mb-1.5">Mô tả công việc</h4>
-            <p className="whitespace-pre-line">{job.description}</p>
+            <p className="whitespace-pre-line">
+              {renderHighlightedText(job.description, job.skills || [], activeCandidateSkillInfo.skills)}
+            </p>
           </div>
           {job.requirements?.length > 0 && (
             <div>
               <h4 className="font-bold text-slate-900 dark:text-white mb-1.5">Yêu cầu ứng viên</h4>
               <ul className="list-disc pl-5 space-y-1">
                 {job.requirements.map((req, idx) => (
-                  <li key={idx}>{req}</li>
+                  <li key={idx}>
+                    {renderHighlightedText(req, job.skills || [], activeCandidateSkillInfo.skills)}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -719,10 +1102,6 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               </ul>
             </div>
           )}
-          <div className="text-xs text-slate-500 dark:text-slate-400 pt-1">
-            <span className="font-semibold text-slate-700 dark:text-slate-200">Kỹ năng trọng tâm: </span>
-            {(job.skills || []).join(' · ')}
-          </div>
         </div>
 
         {/* Inline Fast Apply Box */}
@@ -804,45 +1183,45 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   };
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-3 sm:space-y-7 lg:space-y-9">
       {/* Executive Midnight Obsidian Hero Section */}
-      <section className="viecai-hero-surface relative rounded-3xl overflow-hidden border border-slate-800/90 shadow-2xl shadow-slate-950/15">
+      <section className="viecai-hero-surface relative rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-800/90 shadow-xl sm:shadow-2xl shadow-slate-950/15">
         <div className="viecai-hero-grid absolute inset-0 pointer-events-none" />
-        <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 p-6 sm:p-8 lg:p-10 items-stretch">
-          <div className="lg:col-span-7 flex flex-col justify-between space-y-6">
-            <div className="space-y-4">
-              <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-amber-400">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Minh bạch lương thực nhận · Chống tin ảo · May đo CV chuẩn ATS</span>
+        <div className="viecai-hero-inner relative grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6 lg:gap-8 p-3.5 sm:p-7 lg:p-10 items-stretch">
+          <div className="lg:col-span-7 flex flex-col justify-between space-y-3 sm:space-y-6">
+            <div className="space-y-1.5 sm:space-y-4">
+              <p className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold tracking-wide text-amber-400">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Minh bạch lương Net · Chống tin ảo · CV chuẩn ATS</span>
               </p>
-              <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
+              <h1 className="viecai-hero-title text-xl sm:text-3xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.16] sm:leading-[1.12] [text-wrap:balance]">
                 Tìm việc chất lượng cao, minh bạch tốc độ phản hồi HR bằng AI
               </h1>
-              <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
+              <p className="viecai-hero-desc hidden sm:block text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
                 Đọc chi tiết JD ngay trên màn hình chia đôi không cần mở chục tab, xem trước lương Net thực nhận, so sánh 2–3 việc làm cạnh nhau và khám phá Top Công ty Pro xác thực MST.
               </p>
             </div>
 
             {/* Flagship Elevated Search Console */}
-            <div className="space-y-3.5 pt-1">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2 bg-white dark:bg-[#0D1424] border border-white/15 dark:border-slate-700 rounded-2xl shadow-xl shadow-black/25">
+            <div className="space-y-2 sm:space-y-3.5 pt-0.5 sm:pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 sm:gap-2 p-1.5 sm:p-2 bg-white dark:bg-[#0D1424] border border-white/15 dark:border-slate-700 rounded-xl sm:rounded-2xl shadow-xl shadow-black/25">
                 <div className="sm:col-span-6 relative flex items-center">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 sm:left-3.5 pointer-events-none" />
                   <input
                     type="text"
                     value={keyword}
                     onChange={(e) => setKeyword(e.target.value)}
-                    placeholder="Vị trí, kỹ năng (React, AI, Sales) hoặc công ty..."
-                    className="w-full pl-10 pr-3 py-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                    placeholder="Vị trí, kỹ năng (React, AI, Sales)..."
+                    className="w-full pl-9 sm:pl-10 pr-3 py-2 sm:py-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
-                <div className="sm:col-span-4 relative flex items-center sm:border-l sm:border-slate-200 dark:sm:border-slate-800">
-                  <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                <div className="sm:col-span-4 relative flex items-center border-t border-slate-100 dark:border-slate-800 sm:border-t-0 sm:border-l sm:border-slate-200 dark:sm:border-slate-800">
+                  <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 absolute left-3 sm:left-3.5 pointer-events-none" />
                   <select
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
                     aria-label="Chọn khu vực"
-                    className="w-full pl-10 pr-3 py-2.5 bg-transparent text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-none"
+                    className="w-full pl-9 sm:pl-10 pr-3 py-2 sm:py-2.5 bg-transparent text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-none"
                   >
                     {VIETNAM_LOCATIONS.map((loc) => (
                       <option key={loc} value={loc} className="bg-white dark:bg-[#0D1424] text-slate-900 dark:text-slate-100">
@@ -858,20 +1237,20 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       const el = document.getElementById('job-feed');
                       el?.scrollIntoView({ behavior: 'smooth' });
                     }}
-                    className="w-full h-full px-4 py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-bold rounded-xl transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                    className="w-full h-full px-4 py-2 sm:py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-bold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap cursor-pointer shadow-sm"
                   >
                     Tìm việc
                   </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap min-w-0">
                   <button
                     type="button"
                     onClick={handleRunAIRecommendations}
                     disabled={loadingRecs}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-xl disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                    className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] sm:text-xs font-bold rounded-lg sm:rounded-xl disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                   >
                     {loadingRecs ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -882,16 +1261,24 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setSwipeOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-[11px] sm:text-xs font-bold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+                  >
+                    <Flame className="w-3.5 h-3.5 text-amber-300" />
+                    Lướt việc 1 chạm
+                  </button>
+                  <button
+                    type="button"
                     onClick={onOpenCommandPalette}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-[11px] sm:text-xs font-semibold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Command className="w-3.5 h-3.5 text-blue-400" />
-                    Tìm nhanh (Ctrl+K)
+                    Tìm nhanh
                   </button>
                   <button
                     type="button"
                     onClick={onGoToCVBuilder}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-[11px] sm:text-xs font-semibold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5 text-amber-400" />
                     Tạo CV ATS
@@ -900,22 +1287,22 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 <button
                   type="button"
                   onClick={userProfile ? onOpenAlerts : onRequireAuth}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+                  className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Bell className="w-3.5 h-3.5" />
                   Cảnh báo việc mới
                 </button>
               </div>
               {recError && (
-                <p className="text-xs text-red-200 bg-red-950/60 border border-red-700/60 rounded-xl px-3.5 py-2">
+                <p className="text-xs text-red-200 bg-red-950/60 border border-red-700/60 rounded-xl px-3 py-2">
                   {recError}
                 </p>
               )}
             </div>
           </div>
 
-          {/* Hero Visual Anchor */}
-          <div className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 min-h-[260px] lg:min-h-0">
+          {/* Hero Visual Anchor (Desktop & Tablet so mobile lands straight on search + jobs) */}
+          <div className="hidden md:block lg:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 min-h-[220px] lg:min-h-0">
             <SafeImage
               src={GENERATED_IMAGES.hero}
               alt="Không gian làm việc công nghệ hiện đại tại TP. Hồ Chí Minh"
@@ -933,44 +1320,44 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         </div>
       </section>
 
-      {/* Personalized Bento Career Pulse Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Hành trình ứng tuyển của bạn</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 dark:text-white">
-            {candidateApplications.length} đơn · {candidateInterviews.length} lịch PV
+      {/* Personalized Bento Career Pulse Strip (2x2 compact grid on mobile) */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1">
+          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">Ứng tuyển của bạn</div>
+          <div className="text-base sm:text-2xl font-extrabold font-mono tabular-nums text-slate-950 dark:text-white leading-tight">
+            {candidateApplications.length} đơn · {candidateInterviews.length} PV
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
             {userProfile ? 'Đồng bộ thời gian thực trên bảng Kanban' : 'Đăng nhập để theo dõi tiến độ HR'}
           </div>
         </div>
 
-        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Việc khớp AI nổi bật hôm nay</div>
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1">
+          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">Việc khớp AI nhất</div>
           {topMatchedJob ? (
             <>
               <button
                 type="button"
                 onClick={() => selectJobForReading(topMatchedJob.job)}
-                className="text-sm font-bold text-slate-950 dark:text-white hover:text-blue-700 dark:hover:text-blue-400 text-left line-clamp-1 cursor-pointer"
+                className="text-xs sm:text-sm font-bold text-slate-950 dark:text-white hover:text-blue-700 dark:hover:text-blue-400 text-left line-clamp-1 cursor-pointer"
               >
                 {topMatchedJob.job.title}
               </button>
-              <div className="text-xs font-mono tabular-nums text-blue-700 dark:text-blue-400 font-semibold">
-                Khớp {topMatchedJob.score}% · {topMatchedJob.job.salaryMin}–{topMatchedJob.job.salaryMax} Tr Gross
+              <div className="text-[11px] sm:text-xs font-mono tabular-nums text-blue-700 dark:text-blue-400 font-semibold truncate">
+                {topMatchedJob.score}% · {topMatchedJob.job.salaryMin}–{topMatchedJob.job.salaryMax} Tr
               </div>
             </>
           ) : (
-            <div className="text-sm font-semibold text-slate-700 dark:text-slate-300">Đang cập nhật</div>
+            <div className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300">Đang cập nhật</div>
           )}
         </div>
 
-        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-1">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Tốc độ phản hồi toàn sàn</div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1">
+          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">HR phản hồi toàn sàn</div>
+          <div className="text-base sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 leading-tight">
             91,8% · &lt;16h
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
             Cơ chế Anti-Ghosting tự nhắc HR phản hồi
           </div>
         </div>
@@ -978,34 +1365,100 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         <button
           type="button"
           onClick={onOpenSkillPassport}
-          className="text-left bg-gradient-to-br from-[#090E1A] via-[#0F1B3D] to-[#1D4ED8] border border-blue-800/70 rounded-2xl p-4 space-y-1 hover:brightness-110 transition-all cursor-pointer shadow-lg shadow-blue-950/15"
+          className="text-left bg-gradient-to-br from-[#090E1A] via-[#0F1B3D] to-[#1D4ED8] border border-blue-800/70 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1 hover:brightness-110 transition-all cursor-pointer shadow-lg shadow-blue-950/15"
         >
-          <div className="text-xs text-amber-400 font-semibold inline-flex items-center gap-1">
-            <BadgeCheck className="w-3.5 h-3.5" />
-            Verified Skill Passport
+          <div className="text-[10px] sm:text-xs text-amber-400 font-semibold inline-flex items-center gap-1">
+            <BadgeCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+            <span className="truncate">Skill Passport</span>
           </div>
-          <div className="text-sm font-bold text-white">Hồ sơ Năng lực Công khai</div>
-          <div className="text-xs text-blue-100/90">
+          <div className="text-xs sm:text-sm font-bold text-white leading-tight line-clamp-1">Hồ sơ Năng lực AI</div>
+          <div className="hidden sm:block text-xs text-blue-100/90">
             Tạo link hồ sơ tương tác gắn chứng nhận AI →
           </div>
         </button>
       </section>
 
+      {/* Guided 3-Step Candidate Readiness Checklist (horizontal snap strip on mobile) */}
+      {!hideChecklist && (
+        <section className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-5 space-y-2 sm:space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                Lộ trình nhanh
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="text-[11px] sm:text-xs font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300">
+                {readinessCompletedCount}/3 bước
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHideChecklist(true)}
+              className="text-[11px] sm:text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              aria-label="Ẩn lộ trình hướng dẫn"
+            >
+              Ẩn
+            </button>
+          </div>
+
+          <div className="flex overflow-x-auto no-scrollbar gap-2 md:grid md:grid-cols-3 md:gap-3">
+            {readinessSteps.map((step, index) => (
+              <div
+                key={step.id}
+                className={`min-w-[235px] md:min-w-0 shrink-0 rounded-xl p-2.5 sm:p-3.5 border flex items-start justify-between gap-2.5 transition-colors ${
+                  step.done
+                    ? 'bg-emerald-50/50 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-800/60'
+                    : 'bg-slate-50/80 dark:bg-[#090E1A]/80 border-slate-200/80 dark:border-slate-800'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <div
+                    className={`w-5 h-5 sm:w-6 sm:h-6 rounded-full flex items-center justify-center text-[11px] sm:text-xs font-bold font-mono shrink-0 mt-0.5 ${
+                      step.done
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {step.done ? <CheckCircle2 className="w-3.5 h-3.5" /> : index + 1}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                      {step.title}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1 sm:line-clamp-none">
+                      {step.detail}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={step.onClick}
+                  className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 mt-0.5 cursor-pointer"
+                >
+                  {step.cta} →
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Main Job Discovery: Split-Pane Reader + Advanced Filters */}
-      <section id="job-feed" className="space-y-5">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <section id="job-feed" className="space-y-2.5 sm:space-y-5">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 sm:gap-4">
           <div>
-            <h2 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-              Không gian Đọc & So sánh Việc làm Minh bạch
+            <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+              Việc làm Minh bạch & So sánh AI
             </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              Hiển thị <span className="font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">{filteredJobs.length}</span> vị trí xác thực · Chọn tối đa 3 việc để so sánh cạnh nhau
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Hiển thị <span className="font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">{filteredJobs.length}</span> vị trí xác thực
+              <span className="hidden sm:inline"> · Chọn tối đa 3 việc để so sánh cạnh nhau</span>
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap">
             {/* Work mode segmented filter */}
-            <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl">
+            <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-lg sm:rounded-xl shrink-0">
               {(
                 [
                   ['all', 'Tất cả'],
@@ -1018,7 +1471,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   key={val}
                   type="button"
                   onClick={() => setWorkMode(val)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold rounded-md sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     workMode === val
                       ? 'bg-[#090E1A] dark:bg-blue-600 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
@@ -1060,16 +1513,153 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold rounded-lg sm:rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showAdvanced
                   ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-700 text-blue-800 dark:text-blue-300'
                   : 'bg-white dark:bg-[#0D1424] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-blue-600'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Bộ lọc nâng cao
+              Lọc sâu
             </button>
           </div>
+        </div>
+
+        {/* Live Candidate Auto-Matching & Distribution Status Bar */}
+        <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-xl sm:rounded-2xl px-3 py-2.5 sm:px-4 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/60 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 dark:text-blue-400" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] sm:text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                {autoMatchLocal
+                  ? `Đang tự động Matching & phân bổ đến ${distributionSummary.matchedEmployersCount} NTD Pro (${distributionSummary.matchedJobsCount} việc khớp cao)`
+                  : 'Đang tạm dừng tự động phân bổ hồ sơ đến Nhà tuyển dụng'}
+              </div>
+              <div className="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {distributionSummary.topMatchedJobs.length > 0
+                  ? `Đề xuất ưu tiên: ${distributionSummary.topMatchedJobs
+                      .map((m) => `${m.job.companyName} (${m.score}%)`)
+                      .join(' · ')}`
+                  : 'Cập nhật kỹ năng trên CV AI để tăng độ chính xác khi hệ thống tự động phân bổ đến HR.'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const next = !autoMatchLocal;
+                setAutoMatchLocal(next);
+                if (userProfile && onToggleAutoMatch) {
+                  await onToggleAutoMatch(next);
+                }
+              }}
+              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                autoMatchLocal
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {autoMatchLocal ? 'Đang bật tự phân bổ' : 'Bật lại phân bổ AI'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Command className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              Tìm đa năng
+            </button>
+          </div>
+        </div>
+
+        {/* 1-Click Quick-Filter Bar (Single-row horizontal swipe on mobile) */}
+        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap text-[11px] sm:text-xs pb-0.5">
+          <button
+            type="button"
+            onClick={resetFilters}
+            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              !hasActiveFilters
+                ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
+                : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-600'
+            }`}
+          >
+            Tất cả ({activeJobs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlyUrgent((v) => !v)}
+            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              onlyUrgent
+                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-400 dark:border-amber-600'
+                : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-amber-500'
+            }`}
+          >
+            Tuyển gấp
+          </button>
+          <button
+            type="button"
+            onClick={() => setMinSalary((v) => (v >= 40 ? 0 : 40))}
+            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border font-semibold font-mono tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              minSalary >= 40
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-600'
+                : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-600'
+            }`}
+          >
+            Lương ≥ 40Tr
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlyHighResponse((v) => !v)}
+            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              onlyHighResponse
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-500'
+                : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-emerald-600'
+            }`}
+          >
+            HR ≥ 90%
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOnlyApplied(false);
+              setOnlySaved((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              onlySaved
+                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-400 dark:border-amber-600'
+                : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-amber-500'
+            }`}
+          >
+            <Bookmark className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${onlySaved || savedJobIds.length > 0 ? 'fill-amber-500 text-amber-500' : ''}`} />
+            Yêu thích (<span className="font-mono tabular-nums">{savedJobIds.length}</span>)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOnlySaved(false);
+              setOnlyApplied((v) => !v);
+            }}
+            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              onlyApplied
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-500'
+                : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-emerald-600'
+            }`}
+          >
+            Đã nộp (<span className="font-mono tabular-nums">{appliedJobIds.size}</span>)
+          </button>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-2 py-1 text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Xóa lọc
+            </button>
+          )}
         </div>
 
         {/* Expandable Advanced Filter Bar */}
@@ -1180,9 +1770,9 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
           </div>
         ) : layoutMode === 'split' ? (
           /* SPLIT-PANE WORKSPACE */
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 items-start">
             {/* Left Scrollable Zero-BS Job Cards */}
-            <div className="lg:col-span-5 space-y-3 lg:max-h-[820px] lg:overflow-y-auto lg:pr-1">
+            <div className="lg:col-span-5 space-y-2 sm:space-y-3 lg:max-h-[820px] lg:overflow-y-auto lg:pr-1">
               {filteredJobs.map((job) => {
                 const rec = aiRecs[job.id];
                 const isSelected = selectedJob?.id === job.id;
@@ -1194,15 +1784,15 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   <article
                     key={job.id}
                     onClick={() => selectJobForReading(job, window.innerWidth < 1024)}
-                    className={`viecai-card rounded-2xl p-5 border transition-all duration-150 cursor-pointer space-y-3 ${
+                    className={`viecai-card rounded-xl sm:rounded-2xl p-3 sm:p-5 border transition-all duration-150 cursor-pointer space-y-2 sm:space-y-3 ${
                       isSelected
                         ? 'bg-blue-50/45 dark:bg-blue-950/30 border-blue-700 dark:border-blue-500 ring-1 ring-blue-600/20'
                         : 'bg-white dark:bg-[#0D1424] border-slate-200/90 dark:border-slate-800 hover:border-blue-600/50 hover:-translate-y-0.5'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start justify-between gap-2.5 sm:gap-3">
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400 mb-0.5">
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mb-0.5">
                           <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
                             {job.companyName}
                           </span>
@@ -1219,22 +1809,22 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                             </>
                           )}
                         </div>
-                        <h3 className="text-base font-bold text-slate-950 dark:text-white leading-snug">
+                        <h3 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white leading-snug">
                           {job.title}
                         </h3>
                       </div>
                       <div className="text-right shrink-0">
-                        <div className="text-sm font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                        <div className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-400 whitespace-nowrap">
                           {job.salaryMin}–{job.salaryMax} Tr
                         </div>
-                        <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <div className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           ≈ {meta.estNetLabel}
                         </div>
                       </div>
                     </div>
 
                     {/* Clean Unboxed Metadata */}
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                       <span>{job.location}</span>
                       <span aria-hidden="true">·</span>
                       <span>{WORK_MODE_LABELS[job.workMode]}</span>
@@ -1243,14 +1833,14 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                     </div>
 
                     {/* Transparency & Anti-Ghosting Footer */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/90 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-x-2 text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 pt-2 sm:pt-2.5 border-t border-slate-100 dark:border-slate-800/90 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 text-slate-600 dark:text-slate-400 font-mono tabular-nums">
                         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
                           <Clock className="w-3 h-3" />
                           HR {meta.responseRate}% (~{meta.avgHours}h)
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span>+{meta.marketDelta}% thị trường</span>
+                        <span aria-hidden="true" className="hidden sm:inline">·</span>
+                        <span className="hidden sm:inline">+{meta.marketDelta}% thị trường</span>
                         {rec && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -1259,18 +1849,33 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => toggleCompareJob(job.id, e)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                          isCompared
-                            ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
-                            : 'bg-white dark:bg-[#090E1A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
-                        }`}
-                      >
-                        <Scale className="w-3 h-3" />
-                        {isCompared ? 'Đã chọn so sánh' : 'So sánh'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleSaveJob(job.id, e)}
+                          title={savedJobIds.includes(job.id) ? 'Bỏ lưu tin' : 'Lưu tin việc làm'}
+                          aria-label={savedJobIds.includes(job.id) ? 'Bỏ lưu tin' : 'Lưu tin việc làm'}
+                          className={`inline-flex items-center justify-center p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                            savedJobIds.includes(job.id)
+                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-300 dark:border-amber-700'
+                              : 'bg-white dark:bg-[#090E1A] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-amber-500 hover:text-amber-600'
+                          }`}
+                        >
+                          <Bookmark className={`w-3.5 h-3.5 ${savedJobIds.includes(job.id) ? 'fill-amber-500 text-amber-500' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => toggleCompareJob(job.id, e)}
+                          className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            isCompared
+                              ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
+                              : 'bg-white dark:bg-[#090E1A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
+                          }`}
+                        >
+                          <Scale className="w-3 h-3" />
+                          {isCompared ? 'Đã chọn' : 'So sánh'}
+                        </button>
+                      </div>
                     </div>
                   </article>
                 );
@@ -1361,18 +1966,32 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={(e) => toggleCompareJob(job.id, e)}
-                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
-                        isCompared
-                          ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
-                          : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
-                      }`}
-                    >
-                      <Scale className="w-3.5 h-3.5" />
-                      {isCompared ? 'Đang so sánh' : 'So sánh'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => toggleSaveJob(job.id, e)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                          savedJobIds.includes(job.id)
+                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                            : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-500'
+                        }`}
+                      >
+                        <Bookmark className={`w-3.5 h-3.5 ${savedJobIds.includes(job.id) ? 'fill-amber-500 text-amber-500' : ''}`} />
+                        {savedJobIds.includes(job.id) ? 'Đã lưu' : 'Lưu'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => toggleCompareJob(job.id, e)}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                          isCompared
+                            ? 'bg-[#090E1A] dark:bg-blue-600 text-white border-[#090E1A] dark:border-blue-600'
+                            : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-600'
+                        }`}
+                      >
+                        <Scale className="w-3.5 h-3.5" />
+                        {isCompared ? 'Đang so sánh' : 'So sánh'}
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => selectJobForReading(job, true)}
@@ -1394,16 +2013,16 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       </section>
 
       {/* TopCV × VietnamWorks Improved Pro Employers Teaser */}
-      <section className="space-y-5 pt-6 border-t border-slate-200/80 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <section className="space-y-3 sm:space-y-5 pt-3 sm:pt-6 border-t border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+            <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
               Top Công ty Pro · Xác thực MST
             </p>
-            <h2 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white mt-0.5">
+            <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white mt-0.5">
               Nhà tuyển dụng hàng đầu đang mở vị trí
             </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+            <p className="hidden sm:block text-sm text-slate-600 dark:text-slate-400 mt-0.5">
               Khám phá không gian văn phòng thực tế, đánh giá nhân sự nội bộ và cam kết tốc độ phản hồi HR
             </p>
           </div>
@@ -1411,20 +2030,20 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
             <button
               type="button"
               onClick={() => onInspectCompany(companies[0].id)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 hover:border-blue-600 text-xs font-bold text-slate-900 dark:text-white rounded-xl transition-colors w-fit cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 hover:border-blue-600 text-xs font-bold text-slate-900 dark:text-white rounded-xl transition-colors w-fit cursor-pointer"
             >
-              Xem toàn bộ Danh bạ Công ty
+              Xem toàn bộ Danh bạ
               <ArrowUpRight className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
             </button>
           )}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
           {companies.slice(0, 4).map((comp) => (
             <button
               key={comp.id}
               type="button"
               onClick={() => onInspectCompany(comp.id)}
-              className="viecai-card group text-left bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 hover:-translate-y-0.5 rounded-2xl overflow-hidden transition-all duration-200 cursor-pointer"
+              className="viecai-card group text-left bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 hover:-translate-y-0.5 rounded-xl sm:rounded-2xl overflow-hidden transition-all duration-200 cursor-pointer"
             >
               <div className="relative aspect-[16/10] overflow-hidden bg-slate-100 dark:bg-slate-800">
                 <SafeImage
@@ -1434,16 +2053,16 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/75 via-transparent to-transparent" />
                 {comp.taxVerified && (
-                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#090E1A]/85 text-amber-400 text-[10px] font-bold tracking-wider border border-amber-400/30">
-                    PRO · MST
+                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-[#090E1A]/85 text-amber-400 text-[9px] sm:text-[10px] font-bold tracking-wider border border-amber-400/30">
+                    PRO
                   </span>
                 )}
-                <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 text-xs font-bold font-mono tabular-nums text-white">
-                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                <span className="absolute bottom-1.5 right-2 inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold font-mono tabular-nums text-white">
+                  <Star className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-amber-400 text-amber-400" />
                   {comp.rating.toFixed(1)}
                 </span>
               </div>
-              <div className="p-4 space-y-1.5">
+              <div className="p-2.5 sm:p-4 space-y-1 sm:space-y-1.5">
                 <div className="text-sm font-bold text-slate-950 dark:text-white group-hover:text-blue-700 dark:group-hover:text-blue-400 transition-colors truncate">
                   {comp.name}
                 </div>
@@ -1631,13 +2250,44 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
           onClick={() => setMobileDetailOpen(false)}
         >
           <div
-            className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6"
+            className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl sm:rounded-3xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             {renderJobReaderPanel(selectedJob, true)}
           </div>
         </div>
       )}
+
+      {/* Swipe-to-Apply Mobile Deck Modal */}
+      <JobSwipeDeckModal
+        open={swipeOpen}
+        jobs={filteredJobs.length > 0 ? filteredJobs : jobs}
+        userProfile={userProfile}
+        userCVs={userCVs}
+        appliedJobIds={appliedJobIds}
+        savedJobIds={savedJobIds}
+        onClose={() => setSwipeOpen(false)}
+        onRequireAuth={onRequireAuth}
+        onToggleSave={toggleSaveJob}
+        onQuickApply={async ({ job, ...rest }) => {
+          await onApplyJob(job, rest);
+        }}
+        onOpenJobDetail={(job) => {
+          setSwipeOpen(false);
+          selectJobForReading(job, window.innerWidth < 1024);
+        }}
+      />
+
+      {/* AI Skill-Gap 14-Day Roadmap & Mini-Quiz Modal */}
+      <SkillGapRoadmapModal
+        open={Boolean(roadmapJob)}
+        job={roadmapJob}
+        userProfile={userProfile}
+        userCVs={userCVs}
+        onClose={() => setRoadmapJob(null)}
+        onRequireAuth={onRequireAuth}
+        onSaveAssessment={onSaveAssessment}
+      />
     </div>
   );
 };

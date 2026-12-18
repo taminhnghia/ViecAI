@@ -20,6 +20,7 @@ import {
   generateCompanyInterviewCoach,
   InterviewEvaluationResult,
 } from '../services/aiService';
+import { VoiceInterviewStudio } from './VoiceInterviewStudio';
 
 interface AssessmentsInterviewViewProps {
   userProfile: UserProfile | null;
@@ -42,7 +43,9 @@ export const AssessmentsInterviewView: React.FC<AssessmentsInterviewViewProps> =
   onRequireAuth,
   onSaveAssessment,
 }) => {
-  const [subTab, setSubTab] = useState<'skill' | 'video'>(targetJobForInterview ? 'video' : 'skill');
+  const [subTab, setSubTab] = useState<'skill' | 'video' | 'voice'>(
+    targetJobForInterview ? 'video' : 'skill'
+  );
 
   // Skill Assessment State
   const [selectedTestId, setSelectedTestId] = useState(SKILL_ASSESSMENT_TESTS[0].id);
@@ -313,33 +316,53 @@ export const AssessmentsInterviewView: React.FC<AssessmentsInterviewViewProps> =
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg self-start">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg self-start overflow-x-auto no-scrollbar max-w-full">
           <button
             type="button"
             onClick={() => setSubTab('skill')}
-            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'skill'
                 ? 'bg-white dark:bg-[#0D1424] text-blue-700 dark:text-blue-400 shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            Bài đánh giá năng lực
+            Đánh giá năng lực
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('voice')}
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === 'voice'
+                ? 'bg-gradient-to-r from-blue-700 to-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Mic className="w-3.5 h-3.5" />
+            Phỏng vấn Giọng nói AI
           </button>
           <button
             type="button"
             onClick={() => setSubTab('video')}
-            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'video'
                 ? 'bg-white dark:bg-[#0D1424] text-blue-700 dark:text-blue-400 shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            Phỏng vấn Video & Roleplay JD
+            Video & Roleplay JD
           </button>
         </div>
       </div>
 
-      {subTab === 'skill' ? (
+      {subTab === 'voice' ? (
+        <VoiceInterviewStudio
+          jobs={jobs}
+          userProfile={userProfile}
+          targetJob={targetJobForInterview}
+          onRequireAuth={onRequireAuth}
+          onSaveAssessment={onSaveAssessment}
+        />
+      ) : subTab === 'skill' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-4 space-y-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Chọn bài kiểm tra chuyên môn</h2>

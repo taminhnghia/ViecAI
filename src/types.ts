@@ -11,6 +11,8 @@ export type AppView =
   | 'employer'
   | 'admin';
 
+export type EmployerApprovalStatus = 'pending' | 'approved' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -29,8 +31,29 @@ export interface UserProfile {
   pushAlertsEnabled?: boolean;
   alertCategories?: string[];
   plan?: 'free' | 'pro' | 'enterprise';
+  employerApprovalStatus?: EmployerApprovalStatus;
+  approvalRequestedAtMs?: number;
+  packageId?: string;
+  packageName?: string;
+  maxJobSlots?: number;
+  packageStartsAtMs?: number;
+  packageExpiresAtMs?: number;
+  graceExtensionsUsed?: number;
+  expiryNotified?: boolean;
+  autoMatchEnabled?: boolean;
   createdAt?: any;
   updatedAt?: any;
+}
+
+export interface AutoMatchedCandidate {
+  id: string;
+  talent: TalentProfile;
+  matchedJobId: string;
+  matchedJobTitle: string;
+  matchScore: number;
+  matchedSkills: string[];
+  matchReason: string;
+  distributedAtLabel: string;
 }
 
 export interface AdminRecord {
@@ -351,9 +374,11 @@ export interface InterviewVaultEntry {
 export interface JobSearchFilterPreset {
   keyword?: string;
   location?: string;
+  category?: string;
   workMode?: 'all' | Job['workMode'];
   minSalary?: number;
   onlyUrgent?: boolean;
+  onlySaved?: boolean;
   selectedJobId?: string;
 }
 

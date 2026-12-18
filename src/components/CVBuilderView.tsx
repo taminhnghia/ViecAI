@@ -9,6 +9,10 @@ import {
   CheckCircle2,
   FileText,
   Upload,
+  QrCode,
+  ClipboardPaste,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import { CVDocument, UserProfile } from '../types';
 import { enhanceCVWithAI, EnhancedCVResult, parseCVFile } from '../services/aiService';
@@ -19,6 +23,8 @@ interface CVBuilderViewProps {
   onRequireAuth: () => void;
   onSaveCV: (cv: CVDocument) => Promise<void>;
   onDeleteCV: (cvId: string) => Promise<void>;
+  onSyncProfileFromCV?: (updates: Partial<UserProfile>) => Promise<void>;
+  onOpenQRPortfolio?: () => void;
 }
 
 const createDefaultCV = (profile: UserProfile | null): CVDocument => ({
@@ -76,6 +82,8 @@ export const CVBuilderView: React.FC<CVBuilderViewProps> = ({
   onRequireAuth,
   onSaveCV,
   onDeleteCV,
+  onSyncProfileFromCV,
+  onOpenQRPortfolio,
 }) => {
   const [cv, setCv] = useState<CVDocument>(() => savedCVs[0] || createDefaultCV(userProfile));
   const [skillsText, setSkillsText] = useState((savedCVs[0]?.skills || createDefaultCV(userProfile).skills).join(', '));
@@ -84,6 +92,9 @@ export const CVBuilderView: React.FC<CVBuilderViewProps> = ({
   const [parsingFile, setParsingFile] = useState(false);
   const [aiPreview, setAiPreview] = useState<EnhancedCVResult | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncingProfile, setSyncingProfile] = useState(false);
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [pastedCVText, setPastedCVText] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -170,13 +181,84 @@ export const CVBuilderView: React.FC<CVBuilderViewProps> = ({
       if (nextSkills.length > 0) setSkillsText(nextSkills.join(', '));
       if (parsed.roleTitle) setTargetRole(parsed.roleTitle);
       setStatusMessage(
-        `AI đã bóc tách tự động CV "${file.name}" (Điểm ATS: ${parsed.atsScore}/100). Kiểm tra nhanh và nhấn "Lưu CV vào hồ sơ".`
+        `AI đã bóc tách tự động CV "${file.name}" (Điểm ATS: ${parsed.atsScore}/100). Bấm "Đồng bộ lên Hồ sơ" hoặc "Lưu CV" để ghép việc ngay.`
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Không thể bóc tách tệp CV bằng AI.');
     } finally {
       setParsingFile(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleParseLinkedInText = async () => {
+    if (pastedCVText.trim().length < 30) {
+      setErrorMessage('Vui lòng dán tối thiểu 30 ký tự từ hồ sơ LinkedIn hoặc CV cũ của bạn.');
+      return;
+    }
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setParsingFile(true);
+    try {
+      const parsed = await parseCVFile({
+        fileName: 'linkedin-profile.txt',
+        mimeType: 'text/plain',
+        rawText: pastedCVText.trim(),
+      });
+      const nextSkills = (parsed.skills || []).slice(0, 25);
+      setCv((prev) => ({
+        ...prev,
+        id: undefined,
+        title: `CV LinkedIn AI — ${parsed.roleTitle || 'Chuyên nghiệp'}`.slice(0, 150),
+        fullName: parsed.fullName || prev.fullName,
+        roleTitle: parsed.roleTitle || prev.roleTitle,
+        email: parsed.email || prev.email,
+        phone: parsed.phone || prev.phone,
+        location: parsed.location || prev.location,
+        summary: parsed.summary || prev.summary,
+        skills: nextSkills.length > 0 ? nextSkills : prev.skills,
+        experiences: parsed.experiences?.length > 0 ? parsed.experiences : prev.experiences,
+        education: parsed.education?.length > 0 ? parsed.education : prev.education,
+        projects: parsed.projects?.length > 0 ? parsed.projects : prev.projects,
+        atsScore: Math.max(0, Math.min(100, Math.round(parsed.atsScore || 84))),
+        aiFeedback: parsed.aiFeedback || prev.aiFeedback,
+      }));
+      if (nextSkills.length > 0) setSkillsText(nextSkills.join(', '));
+      if (parsed.roleTitle) setTargetRole(parsed.roleTitle);
+      setPasteModalOpen(false);
+      setPastedCVText('');
+      setStatusMessage(
+        `AI đã bóc tách hồ sơ LinkedIn/CV (ATS ${parsed.atsScore}/100). Bấm "Đồng bộ lên Hồ sơ" để AI tự động điền kỹ năng & ghép việc!`
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Không thể bóc tách nội dung LinkedIn/CV.');
+    } finally {
+      setParsingFile(false);
+    }
+  };
+
+  const handleSyncToProfile = async () => {
+    if (!userProfile) {
+      onRequireAuth();
+      return;
+    }
+    if (!onSyncProfileFromCV) return;
+    setSyncingProfile(true);
+    setErrorMessage(null);
+    try {
+      await onSyncProfileFromCV({
+        displayName: cv.fullName.trim().slice(0, 120) || userProfile.displayName,
+        headline: cv.roleTitle.trim().slice(0, 180),
+        phone: cv.phone.trim().slice(0, 30),
+        location: cv.location.trim().slice(0, 100) || userProfile.location,
+        skills: cv.skills.slice(0, 20),
+        onboardingCompleted: true,
+      });
+      setStatusMessage('Đã đồng bộ 1 chạm Kỹ năng, Vị trí & Thông tin CV lên Hồ sơ ứng viên để AI tự ghép việc!');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Không thể đồng bộ hồ sơ.');
+    } finally {
+      setSyncingProfile(false);
     }
   };
 
@@ -265,19 +347,48 @@ export const CVBuilderView: React.FC<CVBuilderViewProps> = ({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={parsingFile}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-900 dark:text-blue-200 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-900 dark:text-blue-200 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-60 cursor-pointer"
           >
             {parsingFile ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700 dark:text-blue-400" />
             ) : (
               <Upload className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
             )}
-            {parsingFile ? 'AI đang bóc tách CV...' : 'Tải CV (PDF/Ảnh) cho AI đọc'}
+            {parsingFile ? 'AI đang đọc...' : 'Import CV (PDF/Ảnh)'}
           </button>
           <button
             type="button"
+            onClick={() => setPasteModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
+            Dán LinkedIn / CV
+          </button>
+          {onSyncProfileFromCV && (
+            <button
+              type="button"
+              onClick={handleSyncToProfile}
+              disabled={syncingProfile}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-60 cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              {syncingProfile ? 'Đang đồng bộ...' : 'Auto-Fill Hồ sơ'}
+            </button>
+          )}
+          {onOpenQRPortfolio && (
+            <button
+              type="button"
+              onClick={onOpenQRPortfolio}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+              Mã QR CV
+            </button>
+          )}
+          <button
+            type="button"
             onClick={handleNewCV}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             CV mới
@@ -285,22 +396,78 @@ export const CVBuilderView: React.FC<CVBuilderViewProps> = ({
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            Xuất PDF / In
+            Xuất PDF
           </button>
           <button
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 shadow-sm shadow-blue-900/20 disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 shadow-sm shadow-blue-900/20 disabled:opacity-60 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
-            {saving ? 'Đang lưu...' : 'Lưu CV vào hồ sơ'}
+            {saving ? 'Đang lưu...' : 'Lưu CV'}
           </button>
         </div>
       </div>
+
+      {/* Paste LinkedIn / CV Text AI Auto-Fill Modal */}
+      {pasteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#050811]/75 backdrop-blur-xs flex items-center justify-center p-3"
+          onClick={() => setPasteModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-xl p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  Import LinkedIn / CV văn bản 1 chạm bằng AI
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Dán toàn bộ nội dung hồ sơ LinkedIn, About & Experience — Gemini AI sẽ tự điền chuẩn ATS trong 5 giây.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasteModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={8}
+              value={pastedCVText}
+              onChange={(e) => setPastedCVText(e.target.value)}
+              placeholder="Dán nội dung LinkedIn hoặc CV cũ của bạn vào đây (Họ tên, Kinh nghiệm, Kỹ năng, Học vấn)..."
+              className="w-full p-3 text-xs bg-slate-50 dark:bg-[#090E1A] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPasteModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleParseLinkedInText}
+                disabled={parsingFile || pastedCVText.trim().length < 30}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {parsingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {parsingFile ? 'AI đang bóc tách...' : 'Bóc tách & Điền CV ngay'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Saved CVs Bar */}
       {savedCVs.length > 0 && (

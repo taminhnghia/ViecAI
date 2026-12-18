@@ -702,29 +702,35 @@ export const INITIAL_COMPANY_REVIEWS: CompanyReview[] = [
 export const RECRUITMENT_PACKAGES = [
   {
     id: 'pkg_starter',
-    name: 'Gói Tăng Tốc',
+    name: 'Gói Tăng Tốc (Starter)',
     audience: 'Dành cho doanh nghiệp SME & Startup',
     priceVnd: 2490000,
     period: '30 ngày',
+    durationDays: 30,
+    maxJobSlots: 5,
+    planTier: 'pro' as const,
     features: [
-      'Đăng 05 tin tuyển dụng ưu tiên hiển thị đầu trang',
-      'Lọc và chấm điểm tự động tối đa 150 hồ sơ bằng AI',
+      'Đăng tối đa 05 vị trí tuyển dụng trong 30 ngày',
+      'Tự động phân bổ hồ sơ ứng viên Matching AI về ATS',
       'Mở khóa 30 hồ sơ ứng viên chủ động từ kho Headhunt AI',
-      'Chat trực tiếp không giới hạn với ứng viên',
+      'Hỗ trợ gia hạn khẩn cấp 2 lần × 3 ngày qua Admin CMS',
     ],
   },
   {
     id: 'pkg_pro',
-    name: 'Gói Chuyên Nghiệp AI',
+    name: 'Gói Chuyên Nghiệp AI (Growth)',
     audience: 'Dành cho đội ngũ HR đang mở rộng quy mô',
     priceVnd: 5990000,
     period: '60 ngày',
+    durationDays: 60,
+    maxJobSlots: 15,
+    planTier: 'pro' as const,
     recommended: true,
     features: [
-      'Đăng 15 tin tuyển dụng nổi bật + nhãn Tuyển gấp',
-      'AI sàng lọc, xếp hạng hồ sơ và phỏng vấn Video bất đồng bộ',
-      'Thiết lập Gian hàng Doanh nghiệp có video & xác thực MST',
-      'Mở khóa 120 hồ sơ ứng viên tiềm năng + lịch phỏng vấn tự động',
+      'Đăng tối đa 15 vị trí tuyển dụng nổi bật + nhãn Tuyển gấp trong 60 ngày',
+      'Ưu tiên tự động matching & phân bổ ứng viên khớp ≥ 75% mỗi ngày',
+      'Thiết lập Gian hàng Doanh nghiệp có video & xác thực MST Pro',
+      'Mở khóa 120 hồ sơ tiềm năng + lịch phỏng vấn tự động + gia hạn 2×3 ngày',
     ],
   },
   {
@@ -733,14 +739,25 @@ export const RECRUITMENT_PACKAGES = [
     audience: 'Dành cho tập đoàn tuyển dụng số lượng lớn',
     priceVnd: 14900000,
     period: '90 ngày',
+    durationDays: 90,
+    maxJobSlots: 50,
+    planTier: 'enterprise' as const,
     features: [
-      'Không giới hạn tin tuyển dụng & ghim trang chủ 30 ngày',
-      'Đánh giá năng lực tùy chỉnh & phỏng vấn video AI cho ứng viên',
-      'Tài khoản đa phân quyền HR + chuyên viên hỗ trợ riêng',
+      'Đăng tới 50 vị trí tuyển dụng đồng thời & ghim trang chủ trong 90 ngày',
+      'Luồng phân bổ ứng viên ưu tiên hàng đầu + phỏng vấn Video AI không giới hạn',
+      'Tài khoản đa phân quyền HR + duyệt nhanh 1 chạm + chuyên viên hỗ trợ riêng',
       'Xuất hóa đơn VAT điện tử tự động qua VNPay / VietQR',
     ],
   },
 ];
+
+export const TRIAL_PACKAGE_DEFAULTS = {
+  id: 'pkg_trial',
+  name: 'Gói Khởi Động (Dùng thử)',
+  durationDays: 14,
+  maxJobSlots: 2,
+  planTier: 'free' as const,
+};
 
 export const SKILL_ASSESSMENT_TESTS = [
   {

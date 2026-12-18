@@ -839,6 +839,454 @@ Trả về JSON tiếng Việt gồm:
   }
 });
 
+// 14. AI JD Red-Flag Detector for Job Seekers
+app.post('/api/ai/detect-jd-redflags', async (req, res) => {
+  try {
+    const { job } = req.body ?? {};
+    if (!job || !job.title) {
+      return res.status(400).json({ error: 'Thiếu dữ liệu tin tuyển dụng cần kiểm tra.' });
+    }
+
+    const prompt = `Bạn là chuyên gia thẩm định tin tuyển dụng và bảo vệ quyền lợi người tìm việc tại Việt Nam.
+Hãy soi kỹ tin tuyển dụng dưới đây để tìm các dấu hiệu rủi ro (Red-Flag) hoặc điểm mập mờ (ví dụ: dải lương quá rộng, yêu cầu ôm đồm nhiều vai trò, không rõ chính sách OT/BHXH/thưởng, mô tả chung chung, áp lực ẩn) và các điểm minh bạch uy tín (Green-Flag).
+
+TIN TUYỂN DỤNG:
+- Chức danh: ${String(job.title || '').slice(0, 180)}
+- Công ty: ${String(job.companyName || '').slice(0, 150)}
+- Cấp bậc: ${String(job.level || '').slice(0, 60)}
+- Hình thức: ${String(job.workMode || '').slice(0, 40)}
+- Mức lương: ${Number(job.salaryMin) || 0} - ${Number(job.salaryMax) || 0} triệu VNĐ (${String(job.salaryLabel || '').slice(0, 60)})
+- Địa điểm: ${String(job.location || '').slice(0, 100)}
+- Kỹ năng: ${Array.isArray(job.skills) ? job.skills.slice(0, 15).join(', ') : ''}
+- Mô tả: ${String(job.description || '').slice(0, 1800)}
+- Yêu cầu: ${Array.isArray(job.requirements) ? job.requirements.slice(0, 10).join(' | ') : ''}
+- Quyền lợi: ${Array.isArray(job.benefits) ? job.benefits.slice(0, 10).join(' | ') : ''}
+
+Trả về JSON tiếng Việt ngắn gọn, khách quan, thực tế cho ứng viên Việt Nam.`;
+
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      input: prompt,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            trustScore: { type: 'integer', description: 'Điểm minh bạch & an toàn của JD từ 0 đến 100' },
+            verdict: { type: 'string', description: 'Kết luận tổng quan 1 câu' },
+            salaryRealismNote: { type: 'string', description: 'Nhận xét tính thực tế của dải lương so với cấp bậc & yêu cầu' },
+            redFlags: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  severity: { type: 'string', description: 'high | medium | low' },
+                  issue: { type: 'string', description: 'Tên dấu hiệu cần lưu ý' },
+                  evidence: { type: 'string', description: 'Chi tiết trích từ JD hoặc điểm bị thiếu' },
+                  questionToAskHR: { type: 'string', description: 'Câu hỏi khéo léo ứng viên nên hỏi HR trong buổi phỏng vấn' },
+                },
+                required: ['severity', 'issue', 'evidence', 'questionToAskHR'],
+              },
+            },
+            greenFlags: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2 đến 4 điểm minh bạch, tích cực của JD',
+            },
+          },
+          required: ['trustScore', 'verdict', 'salaryRealismNote', 'redFlags', 'greenFlags'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json(parsed);
+  } catch (err) {
+    sendAiError(res, err, 'Không thể soi Red-Flag tin tuyển dụng bằng AI');
+  }
+});
+
+// 15. AI Formal Offer Letter Generator for Employers (Vietnam Labor Code 2019 compliant)
+app.post('/api/ai/generate-offer-letter', async (req, res) => {
+  try {
+    const {
+      candidateName,
+      jobTitle,
+      companyName,
+      grossSalaryM,
+      netEstimateM,
+      probationDays,
+      probationSalaryPct,
+      startDate,
+      workLocation,
+      benefitsSummary,
+      responseDeadline,
+    } = req.body ?? {};
+
+    if (!candidateName || !jobTitle || !companyName) {
+      return res.status(400).json({ error: 'Thiếu thông tin ứng viên, vị trí hoặc tên công ty.' });
+    }
+
+    const prompt = `Bạn là Giám đốc Nhân sự (HRD) chuyên nghiệp tại Việt Nam, am hiểu Bộ luật Lao động 2019.
+Hãy soạn một Thư mời nhận việc (Official Job Offer Letter) trang trọng, ấm áp, rõ ràng và chuẩn mực bằng tiếng Việt dựa trên thông tin sau:
+- Ứng viên: ${String(candidateName).slice(0, 120)}
+- Chức danh: ${String(jobTitle).slice(0, 160)}
+- Công ty: ${String(companyName).slice(0, 160)}
+- Lương chính thức (Gross): ${Number(grossSalaryM) || 30} triệu VNĐ/tháng (ước tính thực nhận Net ~${Number(netEstimateM) || 25} triệu VNĐ/tháng)
+- Thời gian thử việc: ${Number(probationDays) || 60} ngày, hưởng ${Number(probationSalaryPct) || 85}% lương chính thức (đúng quy định BLLĐ 2019 tối thiểu 85%)
+- Ngày dự kiến nhận việc (Onboard): ${String(startDate || '01/02/2027').slice(0, 60)}
+- Địa điểm làm việc: ${String(workLocation || 'Văn phòng công ty / Hybrid').slice(0, 140)}
+- Phúc lợi & Thưởng: ${String(benefitsSummary || 'BHXH full lương, lương tháng 13, thưởng KPI, bảo hiểm sức khỏe PVI').slice(0, 500)}
+- Hạn xác nhận Offer: ${String(responseDeadline || 'Trong vòng 03 ngày làm việc').slice(0, 80)}
+
+Trả về JSON với các trường rõ ràng để HR có thể chỉnh sửa, gửi email hoặc xuất PDF ngay.`;
+
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      input: prompt,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            subject: { type: 'string', description: 'Tiêu đề email thư mời nhận việc chuyên nghiệp' },
+            greeting: { type: 'string', description: 'Lời chào mở đầu trang trọng' },
+            bodyParagraphs: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '3 đến 4 đoạn nội dung chính (chúc mừng, quyền lợi lương thưởng, quy trình nhận việc)',
+            },
+            compensationSummary: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '5 đến 6 gạch đầu dòng tóm tắt đãi ngộ & điều khoản chính',
+            },
+            closingNote: { type: 'string', description: 'Lời kết và hướng dẫn xác nhận Offer' },
+            fullText: { type: 'string', description: 'Toàn văn thư mời nhận việc định dạng đẹp sẵn sàng gửi/in PDF' },
+          },
+          required: ['subject', 'greeting', 'bodyParagraphs', 'compensationSummary', 'closingNote', 'fullText'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json(parsed);
+  } catch (err) {
+    sendAiError(res, err, 'Không thể soạn Thư mời nhận việc bằng AI');
+  }
+});
+
+// 16. AI Voice Mock Interview Evaluator (Confidence, WPM Pace, Clarity & Salary Closing Coaching)
+app.post('/api/ai/evaluate-voice-interview', async (req, res) => {
+  try {
+    const {
+      role,
+      question,
+      transcript,
+      language = 'vi-VN',
+      durationSeconds = 45,
+      wordCount = 0,
+      wpm = 0,
+      fillerCount = 0,
+    } = req.body ?? {};
+
+    if (!transcript || String(transcript).trim().length < 5) {
+      return res.status(400).json({ error: 'Vui lòng ghi âm giọng nói hoặc nhập câu trả lời trước khi chấm điểm.' });
+    }
+
+    const langLabel = language === 'en-US' ? 'Tiếng Anh (English interview)' : 'Tiếng Việt';
+    const prompt = `Bạn là Giám đốc Tuyển dụng & Chuyên gia Huấn luyện Phỏng vấn Giọng nói tại Việt Nam.
+Hãy chấm điểm câu trả lời phỏng vấn bằng giọng nói của ứng viên (trả về nhận xét tiếng Việt dễ hiểu, thực chiến; nếu câu hỏi tiếng Anh thì phần sampleBetterAnswer viết bằng tiếng Anh chuẩn tự nhiên):
+
+- Vị trí ứng tuyển: ${String(role || 'Chuyên viên').slice(0, 120)}
+- Ngôn ngữ phỏng vấn: ${langLabel}
+- Câu hỏi: ${String(question || '').slice(0, 500)}
+- Thời lượng nói: ${Number(durationSeconds) || 30} giây · Số từ: ${Number(wordCount) || 0} · Tốc độ nói: ${Number(wpm) || 0} từ/phút · Số từ đệm (à/ờ/um/uh): ${Number(fillerCount) || 0}
+- Nội dung ứng viên trả lời (Voice Transcript):
+"${String(transcript).slice(0, 3000)}"
+
+Hãy đánh giá 3 chỉ số (0–100): Độ tự tin (confidenceScore), Tốc độ & độ mạch lạc (paceClarityScore), Chất lượng nội dung STAR (contentScore), điểm tổng (overallScore), nhận xét tốc độ nói, điểm mạnh, điểm cần cải thiện, mẹo chốt lương liên quan và 1 câu trả lời mẫu ấn tượng.`;
+
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      input: prompt,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            overallScore: { type: 'integer' },
+            confidenceScore: { type: 'integer' },
+            paceClarityScore: { type: 'integer' },
+            contentScore: { type: 'integer' },
+            levelBadge: { type: 'string' },
+            paceAssessment: { type: 'string' },
+            summaryFeedback: { type: 'string' },
+            strengths: { type: 'array', items: { type: 'string' } },
+            improvements: { type: 'array', items: { type: 'string' } },
+            salaryNegotiationTip: { type: 'string' },
+            sampleBetterAnswer: { type: 'string' },
+          },
+          required: [
+            'overallScore',
+            'confidenceScore',
+            'paceClarityScore',
+            'contentScore',
+            'levelBadge',
+            'paceAssessment',
+            'summaryFeedback',
+            'strengths',
+            'improvements',
+            'salaryNegotiationTip',
+            'sampleBetterAnswer',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json(parsed);
+  } catch (err) {
+    sendAiError(res, err, 'Không thể chấm điểm phỏng vấn giọng nói AI');
+  }
+});
+
+// 17. AI Skill-Gap 14-Day Micro-Roadmap & Verification Mini-Quiz
+app.post('/api/ai/skill-gap-roadmap', async (req, res) => {
+  try {
+    const { jobTitle, companyName, jobSkills, jobRequirements, candidateSkills, candidateSummary } = req.body ?? {};
+    if (!jobTitle) {
+      return res.status(400).json({ error: 'Thiếu thông tin vị trí mục tiêu.' });
+    }
+
+    const prompt = `Bạn là Kiến trúc sư Lộ trình Nghề nghiệp AI của ViecAi.asia.
+Hãy phân tích khoảng trống kỹ năng (Skill-Gap) giữa hồ sơ ứng viên và tin tuyển dụng mơ ước, sau đó lập LỘ TRÌNH 14 NGÀY thực chiến kèm BÀI MINI-QUIZ 3 CÂU để ứng viên học nhanh và lấy huy hiệu xác thực:
+
+VỊ TRÍ MỤC TIÊU:
+- Chức danh: ${String(jobTitle).slice(0, 150)}
+- Công ty: ${String(companyName || 'Doanh nghiệp Pro').slice(0, 120)}
+- Kỹ năng JD yêu cầu: ${Array.isArray(jobSkills) ? jobSkills.slice(0, 12).join(', ') : ''}
+- Yêu cầu chính: ${Array.isArray(jobRequirements) ? jobRequirements.slice(0, 6).join(' | ') : ''}
+
+HỒ SƠ ỨNG VIÊN HIỆN TẠI:
+- Kỹ năng hiện có: ${Array.isArray(candidateSkills) ? candidateSkills.slice(0, 20).join(', ') : 'Chưa cập nhật'}
+- Tóm tắt: ${String(candidateSummary || '').slice(0, 800)}
+
+Yêu cầu trả JSON tiếng Việt chuẩn xác:
+1. currentMatchPct (45-92) và projectedMatchPct (85-98) sau 14 ngày.
+2. missingSkills: đúng 2 đến 3 kỹ năng quan trọng nhất còn thiếu (kèm độ ưu tiên và lý do).
+3. sprint14Days: đúng 3 chặng (Ngày 1–4, Ngày 5–9, Ngày 10–14) với chủ đề, bài tập thực hành 45 phút/ngày và sản phẩm đầu ra bỏ vào CV/Portfolio.
+4. miniQuiz: đúng 3 câu hỏi trắc nghiệm thực tế xoay quanh các kỹ năng còn thiếu (mỗi câu 4 đáp án A/B/C/D, correctIndex từ 0 đến 3, và giải thích ngắn gọn).`;
+
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      input: prompt,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            currentMatchPct: { type: 'integer' },
+            projectedMatchPct: { type: 'integer' },
+            badgeName: { type: 'string' },
+            missingSkills: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  skill: { type: 'string' },
+                  priority: { type: 'string' },
+                  whyItMatters: { type: 'string' },
+                },
+                required: ['skill', 'priority', 'whyItMatters'],
+              },
+            },
+            sprint14Days: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  dayRange: { type: 'string' },
+                  title: { type: 'string' },
+                  dailyDrill: { type: 'string' },
+                  deliverable: { type: 'string' },
+                },
+                required: ['dayRange', 'title', 'dailyDrill', 'deliverable'],
+              },
+            },
+            miniQuiz: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  correctIndex: { type: 'integer' },
+                  explanation: { type: 'string' },
+                },
+                required: ['question', 'options', 'correctIndex', 'explanation'],
+              },
+            },
+          },
+          required: ['currentMatchPct', 'projectedMatchPct', 'badgeName', 'missingSkills', 'sprint14Days', 'miniQuiz'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json(parsed);
+  } catch (err) {
+    sendAiError(res, err, 'Không thể tạo lộ trình bù kỹ năng 14 ngày bằng AI');
+  }
+});
+
+// 18. Real Telegram Bot / Zalo OA Webhook Instant Alert Dispatcher
+function isSafePublicHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.startsWith('169.254.')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/alerts/send-bot', async (req, res) => {
+  try {
+    const {
+      channel,
+      telegramChatId,
+      telegramBotToken,
+      zaloWebhookUrl,
+      zaloPhone,
+      title,
+      message,
+    } = req.body ?? {};
+
+    const cleanTitle = String(title || 'Thông báo ViecAi.asia').slice(0, 160);
+    const cleanBody = String(message || '').slice(0, 1200);
+    if (!cleanBody) {
+      return res.status(400).json({ error: 'Thiếu nội dung thông báo cần gửi.' });
+    }
+
+    const formattedText = `🔔 *${cleanTitle}*\n\n${cleanBody}\n\n— ViecAi.asia`;
+
+    if (channel === 'telegram') {
+      const chatId = String(telegramChatId || '').trim();
+      const token = String(telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      if (!chatId || !/^-?\d{5,20}$/.test(chatId)) {
+        return res.status(400).json({ error: 'Telegram Chat ID không hợp lệ (chỉ gồm chữ số, ví dụ: 123456789).' });
+      }
+      if (!token) {
+        return res.json({
+          delivered: false,
+          mode: 'configured_local',
+          channel: 'telegram',
+          formattedText,
+          notice:
+            'Đã lưu Chat ID & tạo mẫu tin Telegram Bot. Nhập Bot Token từ @BotFather (hoặc cấu hình TELEGRAM_BOT_TOKEN trên server) để đẩy tin nhắn trực tiếp ra ứng dụng Telegram.',
+        });
+      }
+      if (!/^\d{6,15}:[A-Za-z0-9_-]{20,80}$/.test(token)) {
+        return res.status(400).json({ error: 'Định dạng Telegram Bot Token không hợp lệ.' });
+      }
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: formattedText,
+          parse_mode: 'Markdown',
+        }),
+      });
+      const tgJson: any = await tgRes.json().catch(() => ({}));
+      if (!tgRes.ok || !tgJson.ok) {
+        return res.status(502).json({
+          error: `Telegram API từ chối: ${tgJson.description || `HTTP ${tgRes.status}`}`,
+        });
+      }
+      return res.json({
+        delivered: true,
+        mode: 'live_telegram',
+        channel: 'telegram',
+        messageId: tgJson.result?.message_id,
+        formattedText,
+        notice: 'Đã gửi thành công tin nhắn trực tiếp tới Telegram của bạn!',
+      });
+    }
+
+    if (channel === 'zalo') {
+      const webhook = String(zaloWebhookUrl || process.env.ZALO_OA_WEBHOOK_URL || '').trim();
+      const phone = String(zaloPhone || '').trim().slice(0, 20);
+      if (!webhook) {
+        return res.json({
+          delivered: false,
+          mode: 'configured_local',
+          channel: 'zalo',
+          formattedText,
+          notice:
+            'Đã lưu số Zalo & cấu hình ngưỡng cảnh báo. Dán Webhook Zalo OA / Make / n8n (HTTPS) để gửi ZNS trực tiếp về Zalo.',
+        });
+      }
+      if (!isSafePublicHttpsUrl(webhook)) {
+        return res.status(400).json({ error: 'URL Zalo Webhook phải dùng giao thức HTTPS công khai hợp lệ.' });
+      }
+      const hookRes = await fetch(webhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'ViecAi.asia',
+          phone,
+          title: cleanTitle,
+          message: cleanBody,
+          sentAt: new Date().toISOString(),
+        }),
+      });
+      if (!hookRes.ok) {
+        return res.status(502).json({ error: `Zalo Webhook phản hồi lỗi HTTP ${hookRes.status}` });
+      }
+      return res.json({
+        delivered: true,
+        mode: 'live_zalo_webhook',
+        channel: 'zalo',
+        formattedText,
+        notice: 'Đã đẩy thành công cảnh báo tới Zalo OA Webhook!',
+      });
+    }
+
+    return res.status(400).json({ error: 'Kênh bot không hỗ trợ (chọn telegram hoặc zalo).' });
+  } catch (err) {
+    sendAiError(res, err, 'Không thể gửi thông báo qua Bot');
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

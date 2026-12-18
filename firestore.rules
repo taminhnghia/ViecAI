@@ -63,7 +63,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'email', 'displayName', 'photoURL', 'phone', 'role', 'headline', 'location',
           'experienceYears', 'skills', 'desiredSalary', 'companyName', 'onboardingCompleted',
-          'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories', 'plan', 'createdAt', 'updatedAt'
+          'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories', 'plan',
+          'employerApprovalStatus', 'approvalRequestedAtMs', 'packageId', 'packageName',
+          'maxJobSlots', 'packageStartsAtMs', 'packageExpiresAtMs', 'graceExtensionsUsed',
+          'expiryNotified', 'autoMatchEnabled', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
@@ -83,6 +86,16 @@ service cloud.firestore {
         (!('pushAlertsEnabled' in data) || data.pushAlertsEnabled is bool) &&
         (!('alertCategories' in data) || isStrList(data.alertCategories, 10)) &&
         (!('plan' in data) || data.plan in ['free', 'pro', 'enterprise']) &&
+        (!('employerApprovalStatus' in data) || data.employerApprovalStatus in ['pending', 'approved', 'rejected']) &&
+        (!('approvalRequestedAtMs' in data) || (data.approvalRequestedAtMs is number && data.approvalRequestedAtMs >= 0 && data.approvalRequestedAtMs <= 9999999999999)) &&
+        (!('packageId' in data) || isStr(data.packageId, 0, 60)) &&
+        (!('packageName' in data) || isStr(data.packageName, 0, 120)) &&
+        (!('maxJobSlots' in data) || (data.maxJobSlots is number && data.maxJobSlots >= 0 && data.maxJobSlots <= 500)) &&
+        (!('packageStartsAtMs' in data) || (data.packageStartsAtMs is number && data.packageStartsAtMs >= 0 && data.packageStartsAtMs <= 9999999999999)) &&
+        (!('packageExpiresAtMs' in data) || (data.packageExpiresAtMs is number && data.packageExpiresAtMs >= 0 && data.packageExpiresAtMs <= 9999999999999)) &&
+        (!('graceExtensionsUsed' in data) || (data.graceExtensionsUsed is number && data.graceExtensionsUsed >= 0 && data.graceExtensionsUsed <= 2)) &&
+        (!('expiryNotified' in data) || data.expiryNotified is bool) &&
+        (!('autoMatchEnabled' in data) || data.autoMatchEnabled is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -448,7 +461,7 @@ service cloud.firestore {
 
     // ==================== COLLECTION RULES ====================
 
-    // 1. USERS (Strict PII Isolation)
+    // 1. USERS (Strict PII Isolation + Employer Approval & Package Quota Guards)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -458,7 +471,14 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (isOwner(userId) && incoming().role in ['candidate', 'employer'] && (!('plan' in incoming()) || incoming().plan == 'free')) ||
+          (
+            isOwner(userId) &&
+            incoming().role in ['candidate', 'employer'] &&
+            (!('plan' in incoming()) || incoming().plan == 'free') &&
+            (!('employerApprovalStatus' in incoming()) || incoming().employerApprovalStatus == 'pending') &&
+            (!('graceExtensionsUsed' in incoming()) || incoming().graceExtensionsUsed == 0) &&
+            (!('maxJobSlots' in incoming()) || incoming().maxJobSlots <= 2)
+          ) ||
           isAdmin()
         );
       allow update: if isVerified() &&
@@ -472,11 +492,25 @@ service cloud.firestore {
           (
             isOwner(userId) &&
             incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'photoURL', 'phone', 'headline', 'location', 'experienceYears',
-              'skills', 'desiredSalary', 'companyName', 'onboardingCompleted',
-              'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories', 'updatedAt'
-            ])
+            (
+              // Action A: Owner profile, preferences, auto-match & 1-click approval request
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'photoURL', 'phone', 'headline', 'location', 'experienceYears',
+                'skills', 'desiredSalary', 'companyName', 'onboardingCompleted',
+                'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories',
+                'autoMatchEnabled', 'approvalRequestedAtMs', 'updatedAt'
+              ]) ||
+              // Action B: Employer activates paid package after checkout (cannot self-approve or alter grace)
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'plan', 'packageId', 'packageName', 'maxJobSlots',
+                  'packageStartsAtMs', 'packageExpiresAtMs', 'graceExtensionsUsed',
+                  'expiryNotified', 'updatedAt'
+                ]) &&
+                incoming().graceExtensionsUsed == 0 &&
+                incoming().maxJobSlots <= 50
+              )
+            )
           )
         );
       allow delete: if isValidId(userId) && isAdmin();

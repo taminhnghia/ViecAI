@@ -304,3 +304,128 @@ export async function runHRCopilotScreen(payload: {
   return postJson<HRCopilotScreenResult>('/api/ai/hr-copilot-screen', payload);
 }
 
+export interface JDRedFlagResult {
+  trustScore: number;
+  verdict: string;
+  salaryRealismNote: string;
+  redFlags: {
+    severity: 'high' | 'medium' | 'low' | string;
+    issue: string;
+    evidence: string;
+    questionToAskHR: string;
+  }[];
+  greenFlags: string[];
+}
+
+export async function detectJDRedFlags(job: Job): Promise<JDRedFlagResult> {
+  return postJson<JDRedFlagResult>('/api/ai/detect-jd-redflags', { job });
+}
+
+export interface OfferLetterResult {
+  subject: string;
+  greeting: string;
+  bodyParagraphs: string[];
+  compensationSummary: string[];
+  closingNote: string;
+  fullText: string;
+}
+
+export async function generateOfferLetterWithAI(payload: {
+  candidateName: string;
+  jobTitle: string;
+  companyName: string;
+  grossSalaryM: number;
+  netEstimateM: number;
+  probationDays: number;
+  probationSalaryPct: number;
+  startDate: string;
+  workLocation: string;
+  benefitsSummary: string;
+  responseDeadline: string;
+}): Promise<OfferLetterResult> {
+  return postJson<OfferLetterResult>('/api/ai/generate-offer-letter', payload);
+}
+
+export interface VoiceInterviewEvalResult {
+  overallScore: number;
+  confidenceScore: number;
+  paceClarityScore: number;
+  contentScore: number;
+  levelBadge: string;
+  paceAssessment: string;
+  summaryFeedback: string;
+  strengths: string[];
+  improvements: string[];
+  salaryNegotiationTip: string;
+  sampleBetterAnswer: string;
+}
+
+export async function evaluateVoiceInterviewWithAI(payload: {
+  role: string;
+  question: string;
+  transcript: string;
+  language: 'vi-VN' | 'en-US';
+  durationSeconds: number;
+  wordCount: number;
+  wpm: number;
+  fillerCount: number;
+}): Promise<VoiceInterviewEvalResult> {
+  return postJson<VoiceInterviewEvalResult>('/api/ai/evaluate-voice-interview', payload);
+}
+
+export interface SkillGapRoadmapResult {
+  currentMatchPct: number;
+  projectedMatchPct: number;
+  badgeName: string;
+  missingSkills: {
+    skill: string;
+    priority: string;
+    whyItMatters: string;
+  }[];
+  sprint14Days: {
+    dayRange: string;
+    title: string;
+    dailyDrill: string;
+    deliverable: string;
+  }[];
+  miniQuiz: {
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }[];
+}
+
+export async function generateSkillGapRoadmapWithAI(payload: {
+  jobTitle: string;
+  companyName: string;
+  jobSkills: string[];
+  jobRequirements: string[];
+  candidateSkills: string[];
+  candidateSummary: string;
+}): Promise<SkillGapRoadmapResult> {
+  return postJson<SkillGapRoadmapResult>('/api/ai/skill-gap-roadmap', payload);
+}
+
+export interface BotAlertDispatchResult {
+  delivered: boolean;
+  mode: string;
+  channel: 'telegram' | 'zalo';
+  formattedText: string;
+  notice: string;
+  messageId?: number;
+}
+
+export async function sendBotAlertNotification(payload: {
+  channel: 'telegram' | 'zalo';
+  telegramChatId?: string;
+  telegramBotToken?: string;
+  zaloWebhookUrl?: string;
+  zaloPhone?: string;
+  title: string;
+  message: string;
+}): Promise<BotAlertDispatchResult> {
+  return postJson<BotAlertDispatchResult>('/api/alerts/send-bot', payload);
+}
+
+

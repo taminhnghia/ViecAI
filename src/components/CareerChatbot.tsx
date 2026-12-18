@@ -81,9 +81,9 @@ export const CareerChatbot: React.FC<CareerChatbotProps> = ({ profile }) => {
   };
 
   return (
-    <div className="fixed bottom-16 md:bottom-5 right-5 z-40">
+    <div className="viecai-chatbot-wrap fixed bottom-15 md:bottom-5 right-3 md:right-5 z-40">
       {open ? (
-        <div className="w-[min(92vw,390px)] h-[540px] bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="w-[min(94vw,390px)] h-[min(74vh,540px)] bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
           <div className="flex items-center justify-between px-4 py-3.5 bg-[#090E1A] text-white border-b border-slate-800">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
@@ -175,10 +175,11 @@ export const CareerChatbot: React.FC<CareerChatbotProps> = ({ profile }) => {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="inline-flex items-center gap-2.5 px-4 py-3 bg-[#090E1A] hover:bg-blue-700 text-white text-sm font-semibold rounded-2xl border border-blue-500/35 shadow-xl shadow-slate-950/25 transition-all cursor-pointer"
+          aria-label="Mở Cố vấn Nghề nghiệp AI 24/7"
+          className="viecai-chatbot-fab inline-flex items-center justify-center md:gap-2.5 w-11 h-11 md:w-auto md:h-auto md:px-4 md:py-3 bg-[#090E1A] hover:bg-blue-700 text-white text-sm font-semibold rounded-full md:rounded-2xl border border-blue-500/35 shadow-xl shadow-slate-950/25 transition-all cursor-pointer"
         >
-          <MessageCircle className="w-4 h-4 text-amber-400" />
-          <span className="whitespace-nowrap">Tư vấn AI 24/7</span>
+          <MessageCircle className="w-5 h-5 md:w-4 md:h-4 text-amber-400" />
+          <span className="viecai-chatbot-fab-label hidden md:inline whitespace-nowrap">Tư vấn AI 24/7</span>
         </button>
       )}
     </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { APP_BUILD_DATE, APP_RELEASE_LABEL, APP_VERSION } from './version';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -36,6 +37,7 @@ import {
   Command,
   FileText,
   Wrench,
+  Compass,
   MessageSquare,
   Star,
   ArrowUpRight,
@@ -60,6 +62,7 @@ import {
   ChatThread,
   Company,
   CompanyReview,
+  EmployerApprovalStatus,
   InterviewSchedule,
   InterviewVaultEntry,
   Job,
@@ -72,6 +75,13 @@ import {
   UserProfile,
   VideoScreeningSet,
 } from './types';
+import {
+  DAY_MS,
+  evaluateEmployerPackage,
+  getPackageSpecById,
+  GRACE_EXTENSION_DAYS,
+  MAX_GRACE_EXTENSIONS,
+} from './utils/employerPackages';
 import {
   GENERATED_IMAGES,
   INITIAL_ANALYTICS_SERIES,
@@ -111,8 +121,13 @@ export default function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [toolsSubTab, setToolsSubTab] = useState<CareerToolsTab>('salary');
   const [ecosystemSubTab, setEcosystemSubTab] = useState<EcosystemTab>('map');
+  const [employerSubSection, setEmployerSubSection] = useState<
+    'applicants' | 'headhunt' | 'video-screen' | 'post' | 'billing'
+  >('applicants');
   const [jobFilterPreset, setJobFilterPreset] = useState<JobSearchFilterPreset | null>(null);
   const [interviewTargetJob, setInterviewTargetJob] = useState<Job | null>(null);
+
+  const activePersona: 'candidate' | 'employer' = view === 'employer' ? 'employer' : 'candidate';
 
   // Theme (Light / Dark) & Global Ctrl+K Command Palette
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -311,6 +326,15 @@ export default function App() {
             pushAlertsEnabled: true,
             alertCategories: ['Công nghệ thông tin', 'Trí tuệ nhân tạo & Dữ liệu'],
             plan: 'free',
+            employerApprovalStatus: adminFlag ? 'approved' : 'pending',
+            packageId: 'pkg_trial',
+            packageName: 'Gói Khởi Động (Dùng thử)',
+            maxJobSlots: 2,
+            packageStartsAtMs: Date.now(),
+            packageExpiresAtMs: Date.now() + 14 * DAY_MS,
+            graceExtensionsUsed: 0,
+            expiryNotified: false,
+            autoMatchEnabled: true,
           };
           await setDoc(userRef, {
             ...newProfile,
@@ -810,6 +834,14 @@ export default function App() {
 
   const handlePostJob = async (jobData: Omit<Job, 'id' | 'createdAt' | 'updatedAt'>) => {
     if (!firebaseUser) return;
+    const activeCount = employerJobs.filter((j) => j.status === 'active').length;
+    const snap = evaluateEmployerPackage(userProfile, activeCount, isAdmin);
+    if (!snap.canPostJob) {
+      throw new Error(
+        snap.blockReason ||
+          'Tài khoản chưa được Admin duyệt 1 chạm hoặc gói đăng tin đã hết hạn/hết vị trí.'
+      );
+    }
     const jobId = makeSafeId('job');
     try {
       await setDoc(doc(db, 'jobs', jobId), {
@@ -886,15 +918,35 @@ export default function App() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      const pkgSpec = getPackageSpecById(payload.packageId);
+      const nowMs = Date.now();
+      const packagePatch = {
+        plan: pkgSpec.planTier,
+        packageId: pkgSpec.id,
+        packageName: pkgSpec.name,
+        maxJobSlots: pkgSpec.maxJobSlots,
+        packageStartsAtMs: nowMs,
+        packageExpiresAtMs: nowMs + pkgSpec.durationDays * DAY_MS,
+        graceExtensionsUsed: 0,
+        expiryNotified: false,
+      };
+      await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        ...packagePatch,
+        updatedAt: serverTimestamp(),
+      });
+      setUserProfile((prev) => (prev ? { ...prev, ...packagePatch } : prev));
       setUserPayments((prev) => [record, ...prev]);
       await pushNotification({
         userId: firebaseUser.uid,
-        title: `Thanh toán thành công ${record.packageName}`,
+        title: `Kích hoạt ${record.packageName} (${pkgSpec.maxJobSlots} vị trí · ${pkgSpec.durationDays} ngày)`,
         message: `Mã giao dịch ${transactionRef} · ${record.amountVnd.toLocaleString('vi-VN')} ₫ qua ${record.method.toUpperCase()}.`,
         type: 'payment',
         linkTab: 'employer',
       });
-      showToast('Kích hoạt gói tuyển dụng thành công', `Mã GD: ${transactionRef}`);
+      showToast(
+        'Kích hoạt gói tuyển dụng thành công',
+        `${pkgSpec.name} · ${pkgSpec.maxJobSlots} vị trí / ${pkgSpec.durationDays} ngày · Mã GD: ${transactionRef}`
+      );
       return record;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `payments/${payId}`);
@@ -1264,6 +1316,269 @@ export default function App() {
     }
   };
 
+  // ==================== EMPLOYER 1-CLICK APPROVAL, PACKAGES & 2x3-DAY GRACE ====================
+
+  const handleRequestEmployerApproval = async () => {
+    if (!firebaseUser || !userProfile) return;
+    const nowMs = Date.now();
+    try {
+      await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        approvalRequestedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+      setUserProfile((prev) => (prev ? { ...prev, approvalRequestedAtMs: nowMs } : prev));
+      showToast(
+        'Đã gửi yêu cầu duyệt nhanh 1 chạm',
+        'Admin CMS đã nhận yêu cầu mở quyền đăng tuyển cho tài khoản của bạn.'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
+    }
+  };
+
+  const handleToggleCandidateAutoMatch = async (enabled: boolean) => {
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        autoMatchEnabled: enabled,
+        updatedAt: serverTimestamp(),
+      });
+      setUserProfile((prev) => (prev ? { ...prev, autoMatchEnabled: enabled } : prev));
+      showToast(
+        enabled ? 'Đã bật tự động Matching & phân bổ hồ sơ' : 'Đã tạm dừng tự phân bổ hồ sơ',
+        enabled
+          ? 'Hồ sơ của bạn sẽ tự động khớp và đề xuất tới các Nhà tuyển dụng Pro phù hợp.'
+          : 'Nhà tuyển dụng sẽ không nhận tự động đề xuất hồ sơ của bạn cho đến khi bật lại.'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
+    }
+  };
+
+  const handleApproveEmployer = async (
+    targetUser: UserProfile,
+    status: EmployerApprovalStatus
+  ) => {
+    if (!isAdmin) return;
+    const nowMs = Date.now();
+    const spec = getPackageSpecById(targetUser.packageId);
+    const patch: Partial<UserProfile> = {
+      employerApprovalStatus: status,
+      ...(status === 'approved' && !targetUser.packageExpiresAtMs
+        ? {
+            packageId: spec.id,
+            packageName: spec.name,
+            maxJobSlots: targetUser.maxJobSlots ?? spec.maxJobSlots,
+            packageStartsAtMs: nowMs,
+            packageExpiresAtMs: nowMs + spec.durationDays * DAY_MS,
+            graceExtensionsUsed: targetUser.graceExtensionsUsed ?? 0,
+            expiryNotified: false,
+          }
+        : {}),
+    };
+    try {
+      await updateDoc(doc(db, 'users', targetUser.uid), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUsers((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, ...patch } : u))
+      );
+      if (firebaseUser?.uid === targetUser.uid) {
+        setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+      }
+      await pushNotification({
+        userId: targetUser.uid,
+        title:
+          status === 'approved'
+            ? 'Tài khoản Nhà tuyển dụng đã được duyệt 1 chạm!'
+            : status === 'rejected'
+              ? 'Yêu cầu duyệt tài khoản Nhà tuyển dụng cần bổ sung'
+              : 'Tài khoản Nhà tuyển dụng chuyển về trạng thái chờ duyệt',
+        message:
+          status === 'approved'
+            ? `Chúc mừng ${targetUser.companyName || targetUser.displayName}! Bạn đã được mở quyền đăng tin tuyển dụng trên ViecAi.asia.`
+            : 'Vui lòng cập nhật thông tin doanh nghiệp / MST để Admin xem xét duyệt lại.',
+        type: 'system',
+        linkTab: 'employer',
+      });
+      showToast(
+        status === 'approved' ? 'Đã duyệt 1 chạm thành công' : 'Đã cập nhật trạng thái NTD',
+        `${targetUser.companyName || targetUser.displayName}`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUser.uid}`);
+    }
+  };
+
+  const handleAssignEmployerPackage = async (targetUser: UserProfile, packageId: string) => {
+    if (!isAdmin) return;
+    const spec = getPackageSpecById(packageId);
+    const nowMs = Date.now();
+    const patch: Partial<UserProfile> = {
+      plan: spec.planTier,
+      packageId: spec.id,
+      packageName: spec.name,
+      maxJobSlots: spec.maxJobSlots,
+      packageStartsAtMs: nowMs,
+      packageExpiresAtMs: nowMs + spec.durationDays * DAY_MS,
+      graceExtensionsUsed: 0,
+      expiryNotified: false,
+    };
+    try {
+      await updateDoc(doc(db, 'users', targetUser.uid), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUsers((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, ...patch } : u))
+      );
+      if (firebaseUser?.uid === targetUser.uid) {
+        setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+      }
+      await pushNotification({
+        userId: targetUser.uid,
+        title: `Admin đã kích hoạt ${spec.name}`,
+        message: `Hạn mức ${spec.maxJobSlots} vị trí tuyển dụng · Thời hạn ${spec.durationDays} ngày (đã làm mới lượt gia hạn 2×3 ngày).`,
+        type: 'payment',
+        linkTab: 'employer',
+      });
+      showToast('Đã cập nhật gói tuyển dụng', `${targetUser.companyName || targetUser.displayName} → ${spec.name}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUser.uid}`);
+    }
+  };
+
+  const handleExtendEmployerGrace = async (targetUser: UserProfile) => {
+    if (!isAdmin || !firebaseUser) return;
+    const currentUsed = targetUser.graceExtensionsUsed ?? 0;
+    if (currentUsed >= MAX_GRACE_EXTENSIONS) {
+      await handleNotifyEmployerExpired(targetUser);
+      return;
+    }
+    const nowMs = Date.now();
+    const baseMs = Math.max(nowMs, targetUser.packageExpiresAtMs || nowMs);
+    const nextUsed = currentUsed + 1;
+    const nextExpires = baseMs + GRACE_EXTENSION_DAYS * DAY_MS;
+    const patch: Partial<UserProfile> = {
+      packageExpiresAtMs: nextExpires,
+      graceExtensionsUsed: nextUsed,
+      expiryNotified: false,
+    };
+    try {
+      await updateDoc(doc(db, 'users', targetUser.uid), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUsers((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, ...patch } : u))
+      );
+      if (firebaseUser.uid === targetUser.uid) {
+        setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+      }
+      await pushNotification({
+        userId: targetUser.uid,
+        title: `Đã gia hạn khẩn cấp +${GRACE_EXTENSION_DAYS} ngày (Lần ${nextUsed}/${MAX_GRACE_EXTENSIONS})`,
+        message:
+          nextUsed >= MAX_GRACE_EXTENSIONS
+            ? `Admin đã gia hạn lần cuối (+3 ngày) cho gói đăng tin của bạn. Sau khi hết 3 ngày này, gói sẽ chuyển sang trạng thái Hết hạn.`
+            : `Admin đã gia hạn thêm 3 ngày cho gói đăng tin. Bạn còn ${MAX_GRACE_EXTENSIONS - nextUsed} lần gia hạn dự phòng.`,
+        type: 'system',
+        linkTab: 'employer',
+      });
+      showToast(
+        `Đã gia hạn +${GRACE_EXTENSION_DAYS} ngày (Lần ${nextUsed}/${MAX_GRACE_EXTENSIONS})`,
+        targetUser.companyName || targetUser.displayName
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUser.uid}`);
+    }
+  };
+
+  const handleNotifyEmployerExpired = async (targetUser: UserProfile) => {
+    if (!isAdmin || !firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'users', targetUser.uid), {
+        expiryNotified: true,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUsers((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, expiryNotified: true } : u))
+      );
+      await pushNotification({
+        userId: targetUser.uid,
+        title: 'Thông báo Hết hạn gói đăng tin tuyển dụng',
+        message: `Gói ${targetUser.packageName || 'tuyển dụng'} đã hết hạn sau ${MAX_GRACE_EXTENSIONS} lần gia hạn (mỗi lần 3 ngày). Vui lòng mua gói mới để tiếp tục đăng tin.`,
+        type: 'system',
+        linkTab: 'employer',
+      });
+      await pushNotification({
+        userId: firebaseUser.uid,
+        title: `Đã khóa gói hết hạn: ${targetUser.companyName || targetUser.displayName}`,
+        message: 'Tài khoản đã sử dụng hết 2/2 lần gia hạn 3 ngày và đã nhận thông báo hết hạn chính thức.',
+        type: 'system',
+        linkTab: 'admin',
+      });
+      showToast('Đã gửi thông báo Hết hạn gói', `${targetUser.companyName || targetUser.displayName}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUser.uid}`);
+    }
+  };
+
+  const handlePushExpirySummaryToAdmin = async (summaryText: string) => {
+    if (!isAdmin || !firebaseUser) return;
+    await pushNotification({
+      userId: firebaseUser.uid,
+      title: 'Cảnh báo Gói Nhà tuyển dụng sắp/đã hết hạn',
+      message: summaryText.slice(0, 580),
+      type: 'system',
+      linkTab: 'admin',
+    });
+    showToast('Đã đẩy thông báo về Admin', summaryText.slice(0, 120));
+  };
+
+  // Auto-detect expiring/expired employer packages on Admin login and push alert once per session
+  useEffect(() => {
+    if (!isAdmin || !firebaseUser || adminUsers.length === 0) return;
+    const sessionKey = `viecai-admin-expiry-checked-${firebaseUser.uid}`;
+    try {
+      if (sessionStorage.getItem(sessionKey)) return;
+    } catch {
+      // ignore storage errors
+    }
+
+    const alerts: string[] = [];
+    for (const u of adminUsers) {
+      if (u.role !== 'employer' && !u.companyName) continue;
+      const count = adminAllJobs.filter((j) => j.employerId === u.uid && j.status === 'active').length;
+      const snap = evaluateEmployerPackage(u, count, false);
+      if (
+        snap.lifecycleStatus === 'expiring_soon' ||
+        snap.lifecycleStatus === 'expired_can_extend' ||
+        snap.lifecycleStatus === 'expired_final'
+      ) {
+        alerts.push(`${u.companyName || u.displayName} (${snap.statusLabel})`);
+      }
+    }
+
+    if (alerts.length > 0) {
+      try {
+        sessionStorage.setItem(sessionKey, '1');
+      } catch {
+        // ignore
+      }
+      const msg = alerts.slice(0, 3).join(' · ');
+      pushNotification({
+        userId: firebaseUser.uid,
+        title: `Cảnh báo: ${alerts.length} gói NTD sắp/đã hết hạn`,
+        message: msg.slice(0, 580),
+        type: 'system',
+        linkTab: 'admin',
+      });
+      showToast(`Cảnh báo Admin: ${alerts.length} gói NTD sắp/đã hết hạn`, msg);
+    }
+  }, [isAdmin, firebaseUser, adminUsers, adminAllJobs, pushNotification, showToast]);
+
   const markNotificationRead = async (item: NotificationItem) => {
     if (item.linkTab) {
       setView(item.linkTab as AppView);
@@ -1326,10 +1641,10 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#F5F7FB] dark:bg-[#060A14] text-slate-900 dark:text-slate-100 transition-colors">
       {/* Strict 3-Zone Top Bar Contract */}
       <header
-        className="sticky top-0 z-30 h-16 bg-white/90 dark:bg-[#090E1A]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80"
+        className="viecai-header sticky top-0 z-30 h-12 sm:h-16 bg-white/90 dark:bg-[#090E1A]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80"
         onMouseLeave={() => setCompanyMenuOpen(false)}
       >
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-8">
           {/* Zone 1: Brand Icon + Wordmark */}
           <button
             type="button"
@@ -1337,12 +1652,12 @@ export default function App() {
               setView('jobs');
               setCompanyMenuOpen(false);
             }}
-            className="inline-flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 sm:gap-2.5 font-display text-lg sm:text-xl font-extrabold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg shadow-xs shrink-0" />
+            <img src="/icon.svg" alt="" className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg shadow-xs shrink-0" />
             <span>
               Viec<span className="text-blue-700 dark:text-blue-400">Ai</span>
-              <span className="text-amber-600 dark:text-amber-400 text-base font-bold">.asia</span>
+              <span className="text-amber-600 dark:text-amber-400 text-sm sm:text-base font-bold">.asia</span>
             </span>
           </button>
 
@@ -1572,67 +1887,110 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="flex items-center gap-2 shrink-0 relative">
+          {/* Zone 3: Pro Compact Account Avatar Trigger */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
             {userProfile ? (
               <button
                 type="button"
-                onClick={() => setAccountMenuOpen((o) => !o)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#090E1A] dark:bg-blue-600 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 dark:hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAccountMenuOpen((o) => !o);
+                }}
+                title={`${userProfile.displayName} · Mở menu tài khoản & thông báo`}
+                aria-label={`Tài khoản ${userProfile.displayName}${unreadNotifCount > 0 ? ` (${unreadNotifCount} thông báo mới)` : ''}`}
+                className="group relative inline-flex items-center gap-2 p-0.5 lg:pr-2.5 rounded-full bg-slate-100/90 dark:bg-slate-800/90 hover:bg-blue-50 dark:hover:bg-slate-700/90 border border-slate-200/90 dark:border-slate-700/90 transition-all cursor-pointer shrink-0 shadow-xs"
               >
-                <span className="max-w-[120px] truncate">{userProfile.displayName}</span>
-                {unreadNotifCount > 0 && (
-                  <span className="font-mono tabular-nums text-amber-400 dark:text-amber-200">
-                    ({unreadNotifCount})
+                <span
+                  className={`relative w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center overflow-hidden text-[10px] sm:text-[11px] font-extrabold tracking-tight text-white shrink-0 ring-2 ${
+                    isAdmin
+                      ? 'bg-gradient-to-br from-[#090E1A] via-blue-800 to-amber-500 ring-amber-400/90'
+                      : 'bg-gradient-to-br from-[#090E1A] via-[#1E3A8A] to-blue-600 ring-blue-500/40 group-hover:ring-blue-500'
+                  }`}
+                >
+                  {userProfile.photoURL ? (
+                    <img
+                      src={userProfile.photoURL}
+                      alt={userProfile.displayName}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <span>
+                      {(userProfile.displayName || 'VA')
+                        .trim()
+                        .split(/\s+/)
+                        .slice(-2)
+                        .map((part) => part[0])
+                        .join('')
+                        .toUpperCase()}
+                    </span>
+                  )}
+                </span>
+                {unreadNotifCount > 0 ? (
+                  <span className="absolute -top-1 -right-1 lg:right-auto lg:left-6 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 font-mono tabular-nums text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-[#090E1A]">
+                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
                   </span>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute bottom-0 right-0 lg:right-auto lg:left-6 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-[#090E1A] ${
+                      isAdmin ? 'bg-amber-400' : 'bg-emerald-500'
+                    }`}
+                  />
                 )}
-                <ChevronDown className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[100px] truncate">
+                  {userProfile.displayName.split(' ').slice(-2).join(' ')}
+                </span>
+                <ChevronDown className="hidden lg:inline w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setModalMode('auth')}
-                className="px-4 py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                className="px-3 sm:px-4 py-1.5 sm:py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold rounded-full sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
               >
-                Đăng nhập 1 chạm
+                Đăng nhập
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => setMobileMenuOpen((o) => !o)}
+              onClick={() => {
+                setAccountMenuOpen(false);
+                setMobileMenuOpen((o) => !o);
+              }}
               aria-label="Mở menu điều hướng"
-              className="md:hidden p-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="md:hidden p-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {mobileMenuOpen ? <X className="w-4.5 h-4.5" /> : <Menu className="w-4.5 h-4.5" />}
             </button>
 
-            {/* Account & Real-time Notifications Popover */}
+            {/* Compact Pro Account & Real-time Notifications Popover */}
             {accountMenuOpen && userProfile && (
-              <div className="absolute right-0 top-12 w-80 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden z-50">
-                <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090E1A]">
-                  <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{userProfile.displayName}</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{userProfile.email}</div>
-                  <div className="text-xs font-semibold text-blue-700 dark:text-blue-400 mt-1">
+              <div className="viecai-account-menu absolute right-0 top-10 sm:top-12 w-64 sm:w-76 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-96px)] overflow-y-auto bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl sm:rounded-2xl shadow-2xl z-50">
+                <div className="px-3 py-2.5 sm:p-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-[#090E1A]">
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">{userProfile.displayName}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{userProfile.email}</div>
+                  <div className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 mt-0.5">
                     {isAdmin
-                      ? 'Quản trị viên hệ thống (Admin CMS)'
+                      ? 'Quản trị viên (Admin CMS)'
                       : userProfile.role === 'employer'
                         ? 'Tài khoản Nhà tuyển dụng'
                         : 'Tài khoản Ứng viên'}
                   </div>
                 </div>
 
-                <div className="p-2 border-b border-slate-100 dark:border-slate-800 space-y-0.5 text-sm">
+                <div className="p-1.5 sm:p-2 border-b border-slate-100 dark:border-slate-800 space-y-0.5 text-xs sm:text-[13px]">
                   <button
                     type="button"
                     onClick={() => {
                       setView('companies');
                       setAccountMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
                   >
-                    <Building2 className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-                    <span>Top Công ty & Gian hàng Pro</span>
+                    <Building2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                    <span className="truncate">Công ty & Gian hàng Pro</span>
                   </button>
                   <button
                     type="button"
@@ -1640,10 +1998,10 @@ export default function App() {
                       setView('messages');
                       setAccountMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
                   >
-                    <MessageSquare className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-                    <span>Tin nhắn trực tiếp HR</span>
+                    <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                    <span className="truncate">Tin nhắn trực tiếp HR</span>
                   </button>
                   <button
                     type="button"
@@ -1651,10 +2009,10 @@ export default function App() {
                       setView('assessments');
                       setAccountMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
                   >
-                    <Award className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-                    <span>Đánh giá năng lực & Phỏng vấn AI</span>
+                    <Award className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                    <span className="truncate">Đánh giá & Voice Interview AI</span>
                   </button>
                   <button
                     type="button"
@@ -1662,10 +2020,10 @@ export default function App() {
                       setView('employer');
                       setAccountMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
                   >
-                    <Briefcase className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                    <span>Cổng Nhà tuyển dụng (ATS · Copilot)</span>
+                    <Briefcase className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span className="truncate">Cổng Nhà tuyển dụng (ATS)</span>
                   </button>
                   {isAdmin && (
                     <button
@@ -1674,10 +2032,10 @@ export default function App() {
                         setView('admin');
                         setAccountMenuOpen(false);
                       }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-blue-800 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/50 text-left cursor-pointer"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-blue-800 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/50 text-left cursor-pointer"
                     >
-                      <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-                      <span>Admin CMS & Thống kê Web</span>
+                      <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                      <span className="truncate">Admin CMS & Thống kê</span>
                     </button>
                   )}
                   <button
@@ -1686,30 +2044,30 @@ export default function App() {
                       setModalMode('onboarding');
                       setAccountMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-left cursor-pointer"
                   >
-                    <Settings className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-                    <span>Hồ sơ cá nhân & Thông báo đẩy</span>
+                    <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <span className="truncate">Hồ sơ & Bot Zalo/Telegram</span>
                   </button>
                 </div>
 
                 {/* Live Notifications List */}
-                <div className="p-3 border-b border-slate-100 dark:border-slate-800 space-y-2 max-h-56 overflow-y-auto">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300 px-1">
+                <div className="p-2 sm:p-2.5 border-b border-slate-100 dark:border-slate-800 space-y-1.5 max-h-36 sm:max-h-48 overflow-y-auto">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 px-1">
                     <span className="inline-flex items-center gap-1.5">
-                      <Bell className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-                      Thông báo thời gian thực ({unreadNotifCount})
+                      <Bell className="w-3 h-3 text-blue-700 dark:text-blue-400" />
+                      Thông báo ({unreadNotifCount})
                     </span>
                   </div>
                   {notifications.length === 0 ? (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 px-1 py-2">Chưa có thông báo mới.</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1 py-1">Chưa có thông báo mới.</p>
                   ) : (
                     notifications.slice(0, 6).map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => markNotificationRead(item)}
-                        className={`w-full text-left p-2.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                        className={`w-full text-left p-2 rounded-lg text-[11px] transition-colors cursor-pointer ${
                           item.read
                             ? 'bg-white dark:bg-slate-900/50 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
                             : 'bg-blue-50/80 dark:bg-blue-950/40 text-slate-900 dark:text-white'
@@ -1717,7 +2075,7 @@ export default function App() {
                       >
                         <div className="font-semibold flex items-center justify-between gap-2">
                           <span className="truncate">{item.title}</span>
-                          {item.read && <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                          {item.read && <CheckCheck className="w-3 h-3 text-slate-400 shrink-0" />}
                         </div>
                         <p className="text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">{item.message}</p>
                       </button>
@@ -1725,13 +2083,13 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="p-2">
+                <div className="p-1.5">
                   <button
                     type="button"
                     onClick={handleSignOut}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                   >
-                    <LogOut className="w-4 h-4" />
+                    <LogOut className="w-3.5 h-3.5" />
                     Đăng xuất tài khoản
                   </button>
                 </div>
@@ -1740,121 +2098,297 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile Drawer */}
+        {/* Ultra-Compact Pro Mobile Grid Drawer */}
         {mobileMenuOpen && (
-          <div className="md:hidden bg-white dark:bg-[#0D1424] border-b border-slate-200 dark:border-slate-800 px-4 py-3 space-y-1 shadow-xl">
-            {[
-              ...primaryNav,
-              { id: 'messages' as AppView, label: 'Tin nhắn trực tiếp HR' },
-              { id: 'assessments' as AppView, label: 'Đánh giá & Phỏng vấn Roleplay AI' },
-              { id: 'employer' as AppView, label: 'Cổng Nhà tuyển dụng (ATS · Copilot)' },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setView(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium ${
-                  view === item.id
-                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setView('admin');
-                  setMobileMenuOpen(false);
-                }}
-                className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold ${
-                  view === 'admin'
-                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300'
-                    : 'text-blue-700 dark:text-blue-400'
-                }`}
-              >
-                Admin CMS & Thống kê
-              </button>
-            )}
+          <div className="viecai-mobile-menu md:hidden bg-white/98 dark:bg-[#0D1424]/98 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-2.5 py-2.5 shadow-xl max-h-[calc(100dvh-96px)] overflow-y-auto">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {[
+                { id: 'jobs' as AppView, label: 'Việc làm', Icon: Briefcase },
+                { id: 'companies' as AppView, label: 'Công ty Pro', Icon: Building2 },
+                { id: 'cv-builder' as AppView, label: 'Tạo CV AI', Icon: FileText },
+                { id: 'ecosystem' as AppView, label: 'Bản đồ & Lương', Icon: Compass },
+                { id: 'tools' as AppView, label: 'Công cụ AI', Icon: Wrench },
+                { id: 'messages' as AppView, label: 'Tin nhắn HR', Icon: MessageSquare },
+                { id: 'assessments' as AppView, label: 'Voice & Roleplay AI', Icon: Award },
+                { id: 'employer' as AppView, label: 'Nhà tuyển dụng', Icon: Sparkles },
+                ...(isAdmin
+                  ? [{ id: 'admin' as AppView, label: 'Admin CMS', Icon: ShieldCheck }]
+                  : []),
+              ].map(({ id, label, Icon }) => {
+                const active = view === id;
+                const isAdminItem = id === 'admin';
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setView(id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors text-left cursor-pointer border ${
+                      active
+                        ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-bold'
+                        : isAdminItem
+                          ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 font-semibold'
+                          : 'bg-slate-50/70 dark:bg-slate-900/60 border-slate-200/60 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-medium hover:border-blue-400'
+                    }`}
+                  >
+                    <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-blue-700 dark:text-blue-400' : isAdminItem ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}`} />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </header>
 
-      {/* Sleek Translucent Secondary Workspace Ribbon */}
-      <div className="bg-white/75 dark:bg-[#0B1222]/90 backdrop-blur-sm border-b border-slate-200/75 dark:border-slate-800/80 text-slate-600 dark:text-slate-300">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => setView('messages')}
-              className={`whitespace-nowrap transition-colors cursor-pointer ${
-                view === 'messages'
-                  ? 'text-blue-700 dark:text-blue-400 font-semibold'
-                  : 'hover:text-slate-950 dark:hover:text-white'
-              }`}
+      {/* Sleek Dual-Persona Secondary Workspace Ribbon (Always 1 sleek row on phones & landscape) */}
+      <div className="bg-white/85 dark:bg-[#0B1222]/95 backdrop-blur-sm border-b border-slate-200/80 dark:border-slate-800/80 text-slate-600 dark:text-slate-300">
+        <div className="viecai-ribbon-inner max-w-7xl mx-auto px-2.5 sm:px-6 py-1.5 sm:py-2 flex flex-nowrap lg:flex-wrap items-center justify-between gap-2 sm:gap-3 text-[11px] sm:text-xs">
+          <div className="flex items-center gap-2 sm:gap-3 overflow-x-auto no-scrollbar min-w-0">
+            {/* Dual-Persona Switcher: Job Seeker vs Employer */}
+            <div
+              role="group"
+              aria-label="Chuyển đổi vai trò không gian làm việc"
+              className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/80 rounded-lg shrink-0"
             >
-              Tin nhắn HR
-            </button>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => {
-                setEcosystemSubTab('vault');
-                setView('ecosystem');
-              }}
-              className={`whitespace-nowrap transition-colors cursor-pointer ${
-                view === 'ecosystem' && ecosystemSubTab === 'vault'
-                  ? 'text-blue-700 dark:text-blue-400 font-semibold'
-                  : 'hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              Kho đề Phỏng vấn
-            </button>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => setView('assessments')}
-              className={`whitespace-nowrap transition-colors cursor-pointer ${
-                view === 'assessments'
-                  ? 'text-blue-700 dark:text-blue-400 font-semibold'
-                  : 'hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              Phỏng vấn Roleplay AI
-            </button>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => {
-                setToolsSubTab('contract');
-                setView('tools');
-              }}
-              className={`whitespace-nowrap transition-colors cursor-pointer ${
-                view === 'tools' && toolsSubTab === 'contract'
-                  ? 'text-blue-700 dark:text-blue-400 font-semibold'
-                  : 'hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              Soi Hợp đồng AI
-            </button>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => setView('employer')}
-              className={`whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1 ${
-                view === 'employer'
-                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                  : 'hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3 h-3 text-amber-500" />
-              Nhà tuyển dụng (ATS · HR Copilot)
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (view === 'employer') setView('jobs');
+                }}
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                  activePersona === 'candidate'
+                    ? 'bg-white dark:bg-blue-600 text-blue-700 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Briefcase className="w-3 h-3" />
+                Tìm việc
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingRole('employer');
+                  setView('employer');
+                }}
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                  activePersona === 'employer'
+                    ? 'bg-[#090E1A] dark:bg-amber-500 text-amber-300 dark:text-slate-950 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Building2 className="w-3 h-3" />
+                Tuyển dụng
+              </button>
+            </div>
+
+            <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
+
+            {activePersona === 'candidate' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setView('messages')}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'messages'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Tin nhắn HR
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsSubTab('kanban');
+                    setView('tools');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'tools' && toolsSubTab === 'kanban'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Kanban Ứng tuyển ({candidateApplications.length})
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEcosystemSubTab('vault');
+                    setView('ecosystem');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'ecosystem' && ecosystemSubTab === 'vault'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Kho đề Phỏng vấn
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => setView('assessments')}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'assessments'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Phỏng vấn Roleplay AI
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsSubTab('contract');
+                    setView('tools');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'tools' && toolsSubTab === 'contract'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Soi Hợp đồng AI
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsSubTab('offers');
+                    setView('tools');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'tools' && toolsSubTab === 'offers'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  So sánh Offer
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsSubTab('radar');
+                    setView('tools');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'tools' && toolsSubTab === 'radar'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Radar Lương P90
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsSubTab('qr-portfolio');
+                    setView('tools');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'tools' && toolsSubTab === 'qr-portfolio'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Thẻ QR CV
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsSubTab('incognito');
+                    setView('tools');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    view === 'tools' && toolsSubTab === 'incognito'
+                      ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Tìm việc Ẩn danh
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmployerSubSection('applicants');
+                    setView('employer');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    employerSubSection === 'applicants'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  ATS & Lọc CV ({employerApplications.length})
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmployerSubSection('post');
+                    setView('employer');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    employerSubSection === 'post'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Đăng tin AI & MST
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmployerSubSection('headhunt');
+                    setView('employer');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    employerSubSection === 'headhunt'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Headhunt AI
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmployerSubSection('video-screen');
+                    setView('employer');
+                  }}
+                  className={`whitespace-nowrap transition-colors cursor-pointer ${
+                    employerSubSection === 'video-screen'
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  Video Screening
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <button
+                  type="button"
+                  onClick={() => setView('messages')}
+                  className="whitespace-nowrap transition-colors hover:text-slate-950 dark:hover:text-white cursor-pointer"
+                >
+                  Tin nhắn Ứng viên
+                </button>
+              </>
+            )}
+
             {isAdmin && (
               <>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
@@ -1872,21 +2406,21 @@ export default function App() {
               </>
             )}
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100/90 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200/90 dark:border-slate-700 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 bg-slate-100/90 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200/90 dark:border-slate-700 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               title="Mở thanh lệnh nhanh (Ctrl+K)"
             >
               <Command className="w-3 h-3 text-blue-700 dark:text-blue-400" />
               <span className="hidden sm:inline">Tìm nhanh</span>
-              <kbd className="font-mono text-[10px] text-slate-400 dark:text-slate-400">Ctrl+K</kbd>
+              <kbd className="hidden sm:inline font-mono text-[10px] text-slate-400 dark:text-slate-400">Ctrl+K</kbd>
             </button>
             <button
               type="button"
               onClick={() => setIsDark((d) => !d)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100/90 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200/90 dark:border-slate-700 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 bg-slate-100/90 dark:bg-slate-800/80 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200/90 dark:border-slate-700 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               aria-label="Chuyển chế độ giao diện Sáng / Tối"
             >
               {isDark ? (
@@ -1898,13 +2432,27 @@ export default function App() {
             </button>
             <div className="hidden lg:flex items-center gap-3">
               <PWAInstallButton variant={isDark ? 'dark' : 'light'} />
-              <button
-                type="button"
-                onClick={() => (userProfile ? setModalMode('alerts') : setModalMode('auth'))}
-                className="text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 font-medium transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Cảnh báo việc làm
-              </button>
+              {activePersona === 'employer' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmployerSubSection('post');
+                    setView('employer');
+                  }}
+                  className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 hover:underline font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Đăng tin AI ngay
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => (userProfile ? setModalMode('alerts') : setModalMode('auth'))}
+                  className="text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 font-medium transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Cảnh báo việc làm
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1912,14 +2460,14 @@ export default function App() {
 
       {/* Real-time Push Toast Banner */}
       {toast && (
-        <div className="fixed top-20 right-5 z-50 max-w-sm bg-[#090E1A] text-white border border-blue-500/40 rounded-xl shadow-2xl p-4 space-y-1">
+        <div className="fixed top-14 sm:top-20 right-3 sm:right-5 z-50 max-w-[calc(100vw-1.5rem)] sm:max-w-sm bg-[#090E1A] text-white border border-blue-500/40 rounded-xl shadow-2xl p-3 sm:p-4 space-y-1">
           <div className="text-xs font-bold text-amber-400">{toast.title}</div>
           <div className="text-xs text-slate-200 leading-relaxed">{toast.body}</div>
         </div>
       )}
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10">
+      <main className="viecai-main flex-1 max-w-7xl w-full mx-auto px-2.5 sm:px-6 py-2.5 sm:py-6 lg:py-8">
         {view === 'jobs' && (
           <JobsPortalView
             jobs={jobs}
@@ -1949,6 +2497,12 @@ export default function App() {
               setToolsSubTab('passport');
               setView('tools');
             }}
+            onOpenKanban={() => {
+              setToolsSubTab('kanban');
+              setView('tools');
+            }}
+            onToggleAutoMatch={handleToggleCandidateAutoMatch}
+            onSaveAssessment={handleSaveAssessment}
           />
         )}
 
@@ -1996,6 +2550,11 @@ export default function App() {
             onRequireAuth={() => setModalMode('auth')}
             onSaveCV={handleSaveCV}
             onDeleteCV={handleDeleteCV}
+            onSyncProfileFromCV={handleSaveProfile}
+            onOpenQRPortfolio={() => {
+              setToolsSubTab('qr-portfolio');
+              setView('tools');
+            }}
           />
         )}
 
@@ -2006,6 +2565,7 @@ export default function App() {
             interviewSchedules={candidateInterviews}
             userCVs={userCVs}
             assessments={assessments}
+            jobs={jobs}
             initialTab={toolsSubTab}
             onRequireAuth={() => setModalMode('auth')}
             onGoToJobs={() => setView('jobs')}
@@ -2039,13 +2599,18 @@ export default function App() {
         {view === 'employer' && (
           <EmployerPortalView
             userProfile={userProfile}
+            isAdmin={isAdmin}
+            allPublicJobs={jobs}
             employerJobs={employerJobs}
             employerApplications={employerApplications}
             payments={userPayments}
             talentUnlocks={talentUnlocks}
             interviewSchedules={employerInterviews}
             videoScreenings={videoScreenings}
+            initialSection={employerSubSection}
+            onSectionChange={setEmployerSubSection}
             onRequireAuth={() => setModalMode('auth')}
+            onRequestEmployerApproval={handleRequestEmployerApproval}
             onPostJob={handlePostJob}
             onUpdateApplicationStatus={handleUpdateApplicationStatus}
             onStartChatFromApplication={handleStartChatFromApplication}
@@ -2073,34 +2638,47 @@ export default function App() {
             onGrantAdmin={handleGrantAdmin}
             onRevokeAdmin={handleRevokeAdmin}
             onRefundPayment={handleRefundPayment}
+            onApproveEmployer={handleApproveEmployer}
+            onAssignEmployerPackage={handleAssignEmployerPackage}
+            onExtendEmployerGrace={handleExtendEmployerGrace}
+            onNotifyEmployerExpired={handleNotifyEmployerExpired}
+            onPushExpirySummaryToAdmin={handlePushExpirySummaryToAdmin}
           />
         )}
       </main>
 
-      {/* Quiet Editorial Footer */}
-      <footer className="bg-white dark:bg-[#090E1A] border-t border-slate-200/80 dark:border-slate-800/80 mt-14 pb-16 md:pb-0">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+      {/* Quiet Editorial Footer with Release Version */}
+      <footer className="bg-white dark:bg-[#090E1A] border-t border-slate-200/80 dark:border-slate-800/80 mt-5 sm:mt-14 pb-14 md:pb-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 sm:gap-4 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
           <div className="space-y-1">
-            <div className="font-display text-sm font-bold text-slate-950 dark:text-white inline-flex items-center gap-2">
-              <img src="/icon.svg" alt="" className="w-5 h-5 rounded" />
+            <div className="font-display text-xs sm:text-sm font-bold text-slate-950 dark:text-white flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <img src="/icon.svg" alt="" className="w-4 h-4 sm:w-5 sm:h-5 rounded shrink-0" />
               <span>
                 Viec<span className="text-blue-700 dark:text-blue-400">Ai</span>
-                <span className="text-amber-600 dark:text-amber-400">.asia</span> — Nền tảng Tuyển dụng & Việc làm AI Việt Nam
+                <span className="text-amber-600 dark:text-amber-400">.asia</span>
+                <span className="hidden sm:inline"> — Nền tảng Tuyển dụng & Việc làm AI Việt Nam</span>
+              </span>
+              <span
+                title={`Phiên bản ${APP_VERSION} · ${APP_RELEASE_LABEL}`}
+                className="font-mono tabular-nums text-[10px] sm:text-[11px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"
+              >
+                {APP_VERSION}
               </span>
             </div>
-            <p>
+            <p className="leading-snug">
               <a href="https://viecai.asia" className="font-mono font-semibold text-blue-700 dark:text-blue-400 hover:underline">
                 viecai.asia
               </a>{' '}
-              · Minh bạch lương & Anti-Ghosting · Xác thực MST doanh nghiệp · Hỗ trợ cài đặt PWA.
+              · Cập nhật <span className="font-mono tabular-nums">{APP_BUILD_DATE}</span>
+              <span className="hidden sm:inline"> · {APP_RELEASE_LABEL}</span>
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-5">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 sm:gap-5">
             <button type="button" onClick={() => setView('jobs')} className="hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer">
               Việc làm
             </button>
             <button type="button" onClick={() => setView('companies')} className="hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer">
-              Top Công ty Pro
+              Công ty Pro
             </button>
             <button
               type="button"
@@ -2110,7 +2688,7 @@ export default function App() {
               }}
               className="hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
             >
-              Kho đề Phỏng vấn
+              Đề Phỏng vấn
             </button>
             <button
               type="button"
@@ -2120,7 +2698,7 @@ export default function App() {
               }}
               className="hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
             >
-              Soi Hợp đồng AI
+              Soi Hợp đồng
             </button>
             <button type="button" onClick={() => setView('employer')} className="hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer">
               Nhà tuyển dụng
@@ -2129,10 +2707,10 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Native Bottom Tab Bar (compact h-14, md:hidden) */}
+      {/* Mobile Native Bottom Tab Bar (crisp portrait + ultra-lean horizontal landscape) */}
       <nav
         aria-label="Điều hướng di động"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-[#090E1A]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5"
+        className="viecai-bottom-nav md:hidden fixed bottom-0 inset-x-0 z-30 h-13 bg-white/95 dark:bg-[#090E1A]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5"
       >
         {(
           [
@@ -2150,28 +2728,33 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setView(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[44px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
                 active
                   ? 'text-blue-700 dark:text-blue-400'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              <span>{item.label}</span>
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="leading-tight truncate max-w-full px-0.5">{item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Universal Ctrl+K Command Palette */}
+      {/* Universal Ctrl+K Global Omni-Search */}
       <CommandPaletteModal
         open={commandOpen}
         jobs={jobs}
+        companies={companies}
         onClose={() => setCommandOpen(false)}
         onNavigateView={handleCommandNavigate}
         onApplySmartJobSearch={(preset) => {
           setJobFilterPreset(preset);
           setView('jobs');
+        }}
+        onInspectCompany={(companyId) => {
+          setSelectedCompanyId(companyId);
+          setView('companies');
         }}
       />
 

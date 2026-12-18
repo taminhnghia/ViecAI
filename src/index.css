@@ -94,6 +94,78 @@ html.dark {
   background: rgba(37, 99, 235, 0.45);
 }
 
+/* Clean horizontal swipe strips on mobile without visible scrollbar track */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Crisp Pro Mobile Typography Scale (proportionally tightens rem fonts & spacing on phones) */
+@media (max-width: 639px) {
+  html {
+    font-size: 14.5px;
+  }
+}
+
+/* Ultra-compact Mobile Landscape Optimization (height <= 520px sideways phones) */
+@media (max-height: 520px) and (orientation: landscape) {
+  html {
+    font-size: 13.5px;
+  }
+  .viecai-header {
+    height: 2.65rem !important; /* ~36px–40px ultra-slim bar */
+  }
+  .viecai-account-menu,
+  .viecai-mobile-menu {
+    max-height: calc(100dvh - 82px) !important;
+  }
+  .viecai-ribbon-inner {
+    padding-top: 0.25rem !important;
+    padding-bottom: 0.25rem !important;
+    flex-wrap: nowrap !important;
+  }
+  .viecai-main {
+    padding-top: 0.5rem !important;
+    padding-bottom: 3rem !important;
+  }
+  .viecai-hero-inner {
+    padding: 0.75rem 1rem !important;
+    gap: 0.5rem !important;
+  }
+  .viecai-hero-title {
+    font-size: 1.125rem !important;
+    line-height: 1.2 !important;
+  }
+  .viecai-hero-desc {
+    display: none !important;
+  }
+  .viecai-bottom-nav {
+    height: 2.4rem !important;
+  }
+  .viecai-bottom-nav button {
+    flex-direction: row !important;
+    gap: 0.35rem !important;
+    min-height: 36px !important;
+    font-size: 11px !important;
+  }
+  .viecai-chatbot-wrap {
+    bottom: 2.75rem !important;
+    right: 0.75rem !important;
+  }
+  .viecai-chatbot-fab {
+    width: 2.35rem !important;
+    height: 2.35rem !important;
+    padding: 0 !important;
+    border-radius: 9999px !important;
+  }
+  .viecai-chatbot-fab-label {
+    display: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
