@@ -132,7 +132,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: 'Top Công ty Pro đang tuyển & Gian hàng Văn phòng',
         hint: 'Xác thực MST, dải lương công khai & tốc độ phản hồi HR',
         icon: Building2,
-        keywords: 'cong ty topcv vietnamworks doanh nghiep pro gian hang van phong',
+        keywords: 'cong ty viecai doanh nghiep pro gian hang van phong',
         run: () => onNavigateView('companies'),
       },
       {

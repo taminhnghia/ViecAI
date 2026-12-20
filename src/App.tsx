@@ -19,6 +19,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   Bell,
@@ -210,8 +211,8 @@ export default function App() {
   const loadPublicCatalog = useCallback(async () => {
     try {
       const [jobsSnap, compsSnap, revSnap, vaultSnap] = await Promise.all([
-        getDocs(query(collection(db, 'jobs'), where('status', '==', 'active'), limit(50))),
-        getDocs(query(collection(db, 'companies'), where('verified', '==', true), limit(50))),
+        getDocs(query(collection(db, 'jobs'), where('status', '==', 'active'), limit(250))),
+        getDocs(query(collection(db, 'companies'), where('verified', '==', true), limit(100))),
         getDocs(query(collection(db, 'companyReviews'), where('rating', '>=', 1), limit(40))),
         getDocs(query(collection(db, 'interviewQuestions'), where('helpfulCount', '>=', 0), limit(40))).catch(() => null),
       ]);
@@ -498,8 +499,8 @@ export default function App() {
       const [uSnap, admSnap, jSnap, cSnap, appSnap, paySnap, anSnap] = await Promise.all([
         getDocs(query(collection(db, 'users'), limit(100))),
         getDocs(query(collection(db, 'admins'), limit(50))),
-        getDocs(query(collection(db, 'jobs'), limit(100))),
-        getDocs(query(collection(db, 'companies'), limit(50))),
+        getDocs(query(collection(db, 'jobs'), limit(250))),
+        getDocs(query(collection(db, 'companies'), limit(100))),
         getDocs(query(collection(db, 'applications'), limit(100))),
         getDocs(query(collection(db, 'payments'), limit(100))),
         getDocs(query(collection(db, 'siteAnalytics'), limit(30))),
@@ -1178,36 +1179,48 @@ export default function App() {
   const handleSeedFirestoreData = async () => {
     if (!isAdmin || !firebaseUser) return;
     try {
+      const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
       for (const comp of SEED_COMPANIES) {
         const { id, ...rest } = comp;
-        await setDoc(doc(db, 'companies', id), {
-          ...rest,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        ops.push({
+          ref: doc(db, 'companies', id),
+          data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
         });
       }
       for (const job of SEED_JOBS) {
         const { id, ...rest } = job;
-        await setDoc(doc(db, 'jobs', id), {
-          ...rest,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        ops.push({
+          ref: doc(db, 'jobs', id),
+          data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
         });
       }
       for (let i = 0; i < INITIAL_ANALYTICS_SERIES.length; i++) {
         const day = INITIAL_ANALYTICS_SERIES[i];
-        await setDoc(doc(db, 'siteAnalytics', `day_${i + 1}`), {
-          dateLabel: day.dateLabel,
-          visits: day.visits,
-          uniqueVisitors: day.uniqueVisitors,
-          applications: day.applications,
-          revenueVnd: day.revenueVnd,
-          conversionRate: day.conversionRate,
-          updatedAt: serverTimestamp(),
+        ops.push({
+          ref: doc(db, 'siteAnalytics', `day_${i + 1}`),
+          data: {
+            dateLabel: day.dateLabel,
+            visits: day.visits,
+            uniqueVisitors: day.uniqueVisitors,
+            applications: day.applications,
+            revenueVnd: day.revenueVnd,
+            conversionRate: day.conversionRate,
+            updatedAt: serverTimestamp(),
+          },
         });
       }
+      for (let i = 0; i < ops.length; i += 350) {
+        const batch = writeBatch(db);
+        for (const op of ops.slice(i, i + 350)) {
+          batch.set(op.ref, op.data);
+        }
+        await batch.commit();
+      }
       await Promise.all([loadPublicCatalog(), loadAdminData()]);
-      showToast('Đã đồng bộ Firestore', 'Danh mục việc làm, gian hàng doanh nghiệp và dữ liệu phân tích đã được lưu.');
+      showToast(
+        'Đã đồng bộ Firestore',
+        `Đã lưu ${SEED_COMPANIES.length} công ty, ${SEED_JOBS.length} việc làm thật & dữ liệu phân tích.`
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'admin-seed');
     }
@@ -1692,12 +1705,12 @@ export default function App() {
                       />
                     </button>
 
-                    {/* TopCV × VietnamWorks Improved Hiring Companies Mega-Menu */}
+                    {/* ViecAi.asia Hiring Companies Mega-Menu */}
                     {companyMenuOpen && (
                       <div className="absolute left-1/2 -translate-x-1/2 top-16 pt-2 z-50 w-[760px] max-w-[92vw]">
                         <div className="bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-2xl shadow-slate-950/15 dark:shadow-black/50 overflow-hidden">
                           <div className="grid grid-cols-12">
-                            {/* Left Column: Structured Directory (TopCV + VietnamWorks) */}
+                            {/* Left Column: Structured Directory */}
                             <div className="col-span-5 bg-slate-50/90 dark:bg-[#090E1A] p-5 border-r border-slate-200/80 dark:border-slate-800 flex flex-col justify-between gap-4">
                               <div className="space-y-3">
                                 <div className="text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">

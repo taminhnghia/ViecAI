@@ -47,6 +47,7 @@ import {
   GENERATED_IMAGES,
   JOB_CATEGORIES,
   JOB_LEVELS,
+  REAL_JOB_SOURCES,
   VIETNAM_LOCATIONS,
 } from '../data/seedData';
 import {
@@ -182,6 +183,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   const [onlyHighResponse, setOnlyHighResponse] = useState(false);
   const [onlySaved, setOnlySaved] = useState(false);
   const [onlyApplied, setOnlyApplied] = useState(false);
+  const [quickFilter, setQuickFilter] = useState<'all' | 'verified' | 'urgent' | 'remote' | 'junior' | 'high_salary' | 'fast_hr'>('all');
+  const [visibleCount, setVisibleCount] = useState<number>(24);
   const [savedJobIds, setSavedJobIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('viecai-saved-jobs');
@@ -305,6 +308,12 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       if (onlyApplied && !appliedJobIds.has(job.id)) {
         return false;
       }
+      if (quickFilter === 'verified' && !job.taxVerifiedCompany) return false;
+      if (quickFilter === 'urgent' && !job.isUrgent) return false;
+      if (quickFilter === 'remote' && job.workMode !== 'remote') return false;
+      if (quickFilter === 'junior' && job.level !== 'Fresher' && job.level !== 'Junior') return false;
+      if (quickFilter === 'high_salary' && job.salaryMax < 40) return false;
+      if (quickFilter === 'fast_hr' && (job.responseRatePct ?? 0) < 92) return false;
       return true;
     });
 
@@ -332,9 +341,32 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     onlyApplied,
     savedJobIds,
     appliedJobIds,
+    quickFilter,
     sortBy,
     aiRecs,
   ]);
+
+  const quickCounts = useMemo(
+    () => ({
+      all: activeJobs.length,
+      verified: activeJobs.filter((j) => Boolean(j.taxVerifiedCompany)).length,
+      urgent: activeJobs.filter((j) => Boolean(j.isUrgent)).length,
+      remote: activeJobs.filter((j) => j.workMode === 'remote').length,
+      junior: activeJobs.filter((j) => j.level === 'Fresher' || j.level === 'Junior').length,
+      high_salary: activeJobs.filter((j) => j.salaryMax >= 40).length,
+      fast_hr: activeJobs.filter((j) => (j.responseRatePct ?? 0) >= 92).length,
+    }),
+    [activeJobs]
+  );
+
+  const visibleJobs = useMemo(
+    () => filteredJobs.slice(0, visibleCount),
+    [filteredJobs, visibleCount]
+  );
+
+  useEffect(() => {
+    setVisibleCount(24);
+  }, [keyword, location, category, level, workMode, minSalary, onlyUrgent, onlyHighResponse, onlySaved, onlyApplied, quickFilter, sortBy]);
 
   const selectedJob = useMemo(() => {
     if (!filteredJobs.length) return null;
@@ -584,6 +616,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     setOnlyHighResponse(false);
     setOnlySaved(false);
     setOnlyApplied(false);
+    setQuickFilter('all');
   };
 
   const hasActiveFilters =
@@ -596,7 +629,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     onlyUrgent ||
     onlyHighResponse ||
     onlySaved ||
-    onlyApplied;
+    onlyApplied ||
+    quickFilter !== 'all';
 
   const readinessSteps = [
     {
@@ -678,6 +712,20 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 )}
                 <span aria-hidden="true">·</span>
                 <span>{job.district || job.location}</span>
+                {REAL_JOB_SOURCES[job.id] && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <a
+                      href={REAL_JOB_SOURCES[job.id].url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+                    >
+                      Trang tuyển dụng gốc
+                      <ArrowUpRight className="w-3 h-3" />
+                    </a>
+                  </>
+                )}
               </div>
               <h3 className="text-xl font-extrabold text-slate-950 dark:text-white leading-snug tracking-tight">
                 {job.title}
@@ -1451,9 +1499,41 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               Việc làm Minh bạch & So sánh AI
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              Hiển thị <span className="font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">{filteredJobs.length}</span> vị trí xác thực
-              <span className="hidden sm:inline"> · Chọn tối đa 3 việc để so sánh cạnh nhau</span>
+              Hiển thị{' '}
+              <span className="font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                {visibleJobs.length}/{filteredJobs.length}
+              </span>{' '}
+              vị trí xác thực
+              <span className="hidden sm:inline"> · Mạng lưới {companies.length} doanh nghiệp xác thực MST trên ViecAi.asia</span>
             </p>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2">
+              {(
+                [
+                  ['all', `Tất cả (${quickCounts.all})`],
+                  ['verified', `Xác thực MST (${quickCounts.verified})`],
+                  ['urgent', `Tuyển gấp (${quickCounts.urgent})`],
+                  ['remote', `Remote (${quickCounts.remote})`],
+                  ['junior', `Fresher / Junior (${quickCounts.junior})`],
+                  ['high_salary', `Lương 40Tr+ (${quickCounts.high_salary})`],
+                  ['fast_hr', `HR ≥92% (${quickCounts.fast_hr})`],
+                ] as const
+              )
+                .filter(([key]) => key === 'all' || quickCounts[key] > 0)
+                .map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setQuickFilter(val)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      quickFilter === val
+                        ? 'bg-blue-700 dark:bg-blue-600 text-white border-blue-700 dark:border-blue-600'
+                        : 'bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-500'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap">
@@ -1773,7 +1853,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 items-start">
             {/* Left Scrollable Zero-BS Job Cards */}
             <div className="lg:col-span-5 space-y-2 sm:space-y-3 lg:max-h-[820px] lg:overflow-y-auto lg:pr-1">
-              {filteredJobs.map((job) => {
+              {visibleJobs.map((job) => {
                 const rec = aiRecs[job.id];
                 const isSelected = selectedJob?.id === job.id;
                 const isApplied = appliedJobIds.has(job.id);
@@ -1830,6 +1910,21 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       <span>{WORK_MODE_LABELS[job.workMode]}</span>
                       <span aria-hidden="true">·</span>
                       <span>{job.level}</span>
+                      {REAL_JOB_SOURCES[job.id] && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <a
+                            href={REAL_JOB_SOURCES[job.id].url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-0.5 font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+                          >
+                            Careers
+                            <ArrowUpRight className="w-2.5 h-2.5" />
+                          </a>
+                        </>
+                      )}
                     </div>
 
                     {/* Transparency & Anti-Ghosting Footer */}
@@ -1880,6 +1975,24 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </article>
                 );
               })}
+              {filteredJobs.length > visibleCount && (
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + 24)}
+                    className="flex-1 py-2.5 px-3 bg-white dark:bg-[#0D1424] border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    Xem thêm {Math.min(24, filteredJobs.length - visibleCount)} việc ({visibleJobs.length}/{filteredJobs.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount(filteredJobs.length)}
+                    className="py-2.5 px-3 bg-[#090E1A] dark:bg-blue-600 text-white rounded-xl text-xs font-semibold cursor-pointer hover:opacity-90 whitespace-nowrap"
+                  >
+                    Tất cả
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Right Sticky Full JD Reader (Desktop) */}
@@ -1896,7 +2009,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         ) : (
           /* GRID MODE (2-Column Cards) */
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {filteredJobs.map((job) => {
+            {visibleJobs.map((job) => {
               const rec = aiRecs[job.id];
               const isApplied = appliedJobIds.has(job.id);
               const isCompared = compareIds.includes(job.id);
@@ -1952,6 +2065,21 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">
                         HR phản hồi {meta.responseRate}% (~{meta.avgHours}h)
                       </span>
+                      {REAL_JOB_SOURCES[job.id] && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <a
+                            href={REAL_JOB_SOURCES[job.id].url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-0.5 font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+                          >
+                            Trang tuyển dụng
+                            <ArrowUpRight className="w-3 h-3" />
+                          </a>
+                        </>
+                      )}
                       {rec && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -2008,11 +2136,29 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 </article>
               );
             })}
+            {filteredJobs.length > visibleCount && (
+              <div className="md:col-span-2 flex items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 24)}
+                  className="px-6 py-2.5 bg-white dark:bg-[#0D1424] border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                >
+                  Xem thêm {Math.min(24, filteredJobs.length - visibleCount)} việc làm ({visibleJobs.length}/{filteredJobs.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filteredJobs.length)}
+                  className="px-5 py-2.5 bg-[#090E1A] dark:bg-blue-600 text-white rounded-xl text-xs font-semibold cursor-pointer hover:opacity-90"
+                >
+                  Hiển thị tất cả {filteredJobs.length} tin
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
 
-      {/* TopCV × VietnamWorks Improved Pro Employers Teaser */}
+      {/* ViecAi.asia Verified Pro Employers Teaser */}
       <section className="space-y-3 sm:space-y-5 pt-3 sm:pt-6 border-t border-slate-200/80 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3">
           <div>
@@ -2032,13 +2178,13 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               onClick={() => onInspectCompany(companies[0].id)}
               className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 hover:border-blue-600 text-xs font-bold text-slate-900 dark:text-white rounded-xl transition-colors w-fit cursor-pointer"
             >
-              Xem toàn bộ Danh bạ
+              Xem tất cả {companies.length} doanh nghiệp
               <ArrowUpRight className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
             </button>
           )}
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
-          {companies.slice(0, 4).map((comp) => (
+          {companies.slice(0, 8).map((comp) => (
             <button
               key={comp.id}
               type="button"

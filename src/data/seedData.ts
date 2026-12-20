@@ -6,6 +6,17 @@ import {
   Job,
   TalentProfile,
 } from '../types';
+import {
+  REAL_EXTERNAL_COMPANIES,
+  REAL_EXTERNAL_JOBS,
+  REAL_JOB_SOURCES,
+} from './realExternalJobs';
+import {
+  MORE_REAL_COMPANIES,
+  MORE_REAL_JOBS,
+} from './moreRealJobsAndCompanies';
+
+export { REAL_JOB_SOURCES };
 
 export const GENERATED_IMAGES = {
   hero: '/src/assets/images/hero_vietnam_career_1797479738977.jpg',
@@ -93,7 +104,7 @@ export const CITY_ORIGINS: Record<
   },
 };
 
-export const SEED_COMPANIES: Company[] = [
+const BASE_SEED_COMPANIES: Company[] = [
   {
     id: 'comp_saigon_cloud',
     ownerId: 'seed_employer_saigoncloud',
@@ -235,6 +246,8 @@ export const SEED_COMPANIES: Company[] = [
     hrContactAvatar: AVATAR_IMAGES.khoaAi,
     openJobsCount: 2,
   },
+  ...REAL_EXTERNAL_COMPANIES,
+  ...MORE_REAL_COMPANIES,
 ];
 
 export const SEED_JOBS: Job[] = [
@@ -572,7 +585,21 @@ export const SEED_JOBS: Job[] = [
     marketSalaryDeltaPct: 14,
     taxVerifiedCompany: true,
   },
+  ...REAL_EXTERNAL_JOBS,
+  ...MORE_REAL_JOBS,
 ];
+
+const ACTIVE_JOB_COUNT_BY_COMPANY = SEED_JOBS.reduce<Record<string, number>>((acc, job) => {
+  if (job.status === 'active') {
+    acc[job.companyId] = (acc[job.companyId] || 0) + 1;
+  }
+  return acc;
+}, {});
+
+export const SEED_COMPANIES: Company[] = BASE_SEED_COMPANIES.map((company) => ({
+  ...company,
+  openJobsCount: ACTIVE_JOB_COUNT_BY_COMPANY[company.id] || 0,
+}));
 
 export const TALENT_POOL_PROFILES: TalentProfile[] = [
   {
