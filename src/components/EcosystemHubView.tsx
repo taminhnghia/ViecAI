@@ -23,6 +23,7 @@ import {
   Clock,
   BookOpen,
   ThumbsUp,
+  Layers,
 } from 'lucide-react';
 import {
   Company,
@@ -74,6 +75,70 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+type MapStyleId = 'esri_street' | 'carto_light' | 'carto_dark' | 'esri_sat' | 'osm';
+
+const FREE_MAP_LAYERS: Record<
+  MapStyleId,
+  { label: string; url: string; attribution: string; maxZoom: number; subdomains?: string }
+> = {
+  esri_street: {
+    label: 'Đường phố (Esri)',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri',
+    maxZoom: 19,
+  },
+  carto_light: {
+    label: 'Sáng gọn (CARTO)',
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 19,
+    subdomains: 'abcd',
+  },
+  carto_dark: {
+    label: 'Nền tối (CARTO)',
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 19,
+    subdomains: 'abcd',
+  },
+  esri_sat: {
+    label: 'Vệ tinh (Esri)',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Imagery &copy; Esri',
+    maxZoom: 18,
+  },
+  osm: {
+    label: 'OpenStreetMap',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
+    subdomains: 'abc',
+  },
+};
+
+const QUICK_MAP_REGIONS = [
+  'Toàn quốc',
+  'TP. Hồ Chí Minh',
+  'Hà Nội',
+  'Đà Nẵng',
+  'Bình Dương',
+  'Đồng Nai',
+  'Hải Phòng',
+  'Bắc Ninh',
+  'Cần Thơ',
+];
+
+const ALL_VN_CENTER: [number, number] = [15.9, 106.5];
+
 export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
   userProfile,
   jobs,
@@ -96,21 +161,115 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
 
-  // ==================== FREE OPENSTREETMAP (LEAFLET) STATE ====================
-  const [city, setCity] = useState<'TP. Hồ Chí Minh' | 'Hà Nội' | 'Đà Nẵng'>('TP. Hồ Chí Minh');
+  // ==================== FREE MULTI-PROVIDER LEAFLET MAP STATE ====================
+  const [selectedArea, setSelectedArea] = useState<string>('Toàn quốc');
+  const [mapStyle, setMapStyle] = useState<MapStyleId>('esri_street');
   const [originIdx, setOriginIdx] = useState<number>(0);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const tileErrorCountRef = useRef<number>(0);
 
-  const cityConfig = CITY_ORIGINS[city];
-  const originPoint = cityConfig.districts[originIdx] || cityConfig.districts[0];
+  const mappedActiveJobs = useMemo(
+    () => jobs.filter((j) => j.status === 'active' && typeof j.lat === 'number' && typeof j.lng === 'number'),
+    [jobs]
+  );
+
+  // Build nationwide province/area list dynamically from all live jobs
+  const areaStats = useMemo(() => {
+    const map = new Map<
+      string,
+      { location: string; count: number; avgLat: number; avgLng: number; avgSalary: number; minSal: number; maxSal: number }
+    >();
+    for (const j of mappedActiveJobs) {
+      if (!j.location || j.location.toLowerCase().includes('remote')) continue;
+      const cur = map.get(j.location);
+      const mid = (j.salaryMin + j.salaryMax) / 2;
+      if (!cur) {
+        map.set(j.location, {
+          location: j.location,
+          count: 1,
+          avgLat: j.lat!,
+          avgLng: j.lng!,
+          avgSalary: mid,
+          minSal: j.salaryMin,
+          maxSal: j.salaryMax,
+        });
+      } else {
+        const nextCount = cur.count + 1;
+        cur.avgLat = (cur.avgLat * cur.count + j.lat!) / nextCount;
+        cur.avgLng = (cur.avgLng * cur.count + j.lng!) / nextCount;
+        cur.avgSalary = (cur.avgSalary * cur.count + mid) / nextCount;
+        cur.minSal = Math.min(cur.minSal, j.salaryMin);
+        cur.maxSal = Math.max(cur.maxSal, j.salaryMax);
+        cur.count = nextCount;
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [mappedActiveJobs]);
+
+  const availableAreaNames = useMemo(() => {
+    const names = areaStats.map((a) => a.location);
+    return ['Toàn quốc', ...names];
+  }, [areaStats]);
+
+  const quickRegions = useMemo(() => {
+    return QUICK_MAP_REGIONS.filter(
+      (r) => r === 'Toàn quốc' || areaStats.some((a) => a.location === r)
+    );
+  }, [areaStats]);
 
   const cityJobs = useMemo(() => {
-    return jobs.filter(
-      (j) => j.status === 'active' && j.lat && j.lng && j.location === city
-    );
-  }, [jobs, city]);
+    if (selectedArea === 'Toàn quốc') {
+      return mappedActiveJobs.slice().sort((a, b) => b.salaryMax - a.salaryMax);
+    }
+    return mappedActiveJobs.filter((j) => j.location === selectedArea);
+  }, [mappedActiveJobs, selectedArea]);
+
+  // Dynamic districts / KCN origin points for ANY province in Vietnam
+  const areaConfig = useMemo(() => {
+    if (selectedArea in CITY_ORIGINS) {
+      return CITY_ORIGINS[selectedArea as keyof typeof CITY_ORIGINS];
+    }
+    if (selectedArea === 'Toàn quốc') {
+      return {
+        center: ALL_VN_CENTER,
+        zoom: 6,
+        districts: [
+          { name: 'TP. Hồ Chí Minh (Trung tâm Q.1)', lat: 10.7769, lng: 106.7009 },
+          { name: 'Hà Nội (Ba Đình)', lat: 21.0285, lng: 105.8142 },
+          { name: 'Đà Nẵng (Hải Châu)', lat: 16.0611, lng: 108.2275 },
+          { name: 'Cần Thơ (Ninh Kiều)', lat: 10.0452, lng: 105.7469 },
+          { name: 'Hải Phòng (Ngô Quyền)', lat: 20.8449, lng: 106.6881 },
+          { name: 'Bình Dương (Thủ Dầu Một)', lat: 10.9804, lng: 106.6519 },
+        ],
+      };
+    }
+    const stat = areaStats.find((a) => a.location === selectedArea);
+    const seenDistricts = new Map<string, { name: string; lat: number; lng: number }>();
+    for (const j of cityJobs) {
+      const label = (j.district || j.location).trim();
+      if (!seenDistricts.has(label) && j.lat && j.lng) {
+        seenDistricts.set(label, { name: label, lat: j.lat, lng: j.lng });
+      }
+    }
+    const districts = Array.from(seenDistricts.values());
+    if (districts.length === 0) {
+      districts.push({
+        name: selectedArea,
+        lat: stat?.avgLat || ALL_VN_CENTER[0],
+        lng: stat?.avgLng || ALL_VN_CENTER[1],
+      });
+    }
+    return {
+      center: [stat?.avgLat || ALL_VN_CENTER[0], stat?.avgLng || ALL_VN_CENTER[1]] as [number, number],
+      zoom: 12,
+      districts,
+    };
+  }, [selectedArea, areaStats, cityJobs]);
+
+  const originPoint = areaConfig.districts[originIdx] || areaConfig.districts[0];
 
   const [selectedJobId, setSelectedJobId] = useState<string>('');
   const selectedJob = useMemo(
@@ -118,21 +277,68 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
     [cityJobs, selectedJobId]
   );
 
-  // Initialize & update Leaflet free OpenStreetMap
+  // Build live regional salary survey rows across all provinces/KCN
+  const regionalSalaryChartData = useMemo(() => {
+    return areaStats.slice(0, 12).map((a) => ({
+      region: a.location.replace('TP. Hồ Chí Minh', 'TP.HCM').replace('Bà Rịa - Vũng Tàu', 'BR-VT'),
+      fullLocation: a.location,
+      min: a.minSal,
+      avg: Math.round(a.avgSalary),
+      max: a.maxSal,
+      count: a.count,
+    }));
+  }, [areaStats]);
+
+  // Swap tile layer cleanly when user switches free map style (with auto-fallback on errors)
+  useEffect(() => {
+    if (tab !== 'map' || !mapInstanceRef.current) return;
+    const map = mapInstanceRef.current;
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+    const cfg = FREE_MAP_LAYERS[mapStyle];
+    tileErrorCountRef.current = 0;
+    const layer = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      maxZoom: cfg.maxZoom,
+      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+    });
+
+    layer.on('tileerror', () => {
+      tileErrorCountRef.current += 1;
+      if (tileErrorCountRef.current >= 4) {
+        const fallbackOrder: MapStyleId[] = ['esri_street', 'carto_light', 'osm'];
+        const nextStyle = fallbackOrder.find((id) => id !== mapStyle);
+        if (nextStyle) {
+          tileErrorCountRef.current = 0;
+          setMapStyle(nextStyle);
+        }
+      }
+    });
+
+    layer.addTo(map);
+    tileLayerRef.current = layer;
+  }, [tab, mapStyle]);
+
+  // Initialize & update Leaflet free multi-provider map
   useEffect(() => {
     if (tab !== 'map' || !mapContainerRef.current) return;
 
     if (!mapInstanceRef.current) {
       const map = L.map(mapContainerRef.current, {
-        center: cityConfig.center,
-        zoom: cityConfig.zoom,
+        center: areaConfig.center,
+        zoom: areaConfig.zoom,
         scrollWheelZoom: false,
       });
 
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
+      const cfg = FREE_MAP_LAYERS[mapStyle];
+      const baseLayer = L.tileLayer(cfg.url, {
+        attribution: cfg.attribution,
+        maxZoom: cfg.maxZoom,
+        ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
       }).addTo(map);
+      tileLayerRef.current = baseLayer;
 
       layerGroupRef.current = L.layerGroup().addTo(map);
       mapInstanceRef.current = map;
@@ -142,67 +348,102 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
     const layer = layerGroupRef.current;
     if (!map || !layer) return;
 
-    map.setView(cityConfig.center, cityConfig.zoom);
     layer.clearLayers();
 
-    // Draw user's starting district pin
-    const homeIcon = L.divIcon({
-      className: 'viecai-home-pin',
-      html: `<div style="background:#0F172A;color:#FFFFFF;font-size:11px;font-weight:700;padding:4px 8px;border-radius:8px;border:2px solid #FFFFFF;box-shadow:0 4px 12px rgba(15,23,42,0.28);white-space:nowrap;">Điểm xuất phát</div>`,
-      iconSize: [108, 28],
-      iconAnchor: [54, 14],
-    });
-    L.marker([originPoint.lat, originPoint.lng], { icon: homeIcon })
-      .addTo(layer)
-      .bindPopup(`<strong>Điểm xuất phát:</strong><br/>${originPoint.name}`);
+    if (selectedArea === 'Toàn quốc') {
+      // Cluster cleanly by province hub so all 20+ regions render crisply with zero lag
+      const bounds: [number, number][] = [];
+      areaStats.forEach((stat) => {
+        bounds.push([stat.avgLat, stat.avgLng]);
+        const shortName = stat.location
+          .replace('TP. Hồ Chí Minh', 'TP.HCM')
+          .replace('Bà Rịa - Vũng Tàu', 'BR-VT');
+        const hubIcon = L.divIcon({
+          className: 'viecai-hub-pin',
+          html: `<div style="background:#0F172A;color:#FFFFFF;font-size:11px;font-weight:700;padding:4px 8px;border-radius:8px;border:2px solid #F59E0B;box-shadow:0 4px 12px rgba(15,23,42,0.3);white-space:nowrap;cursor:pointer;">${escapeHtml(shortName)} <span style="color:#FCD34D;">(${stat.count})</span> · ~${Math.round(stat.avgSalary)}Tr</div>`,
+          iconSize: [120, 26],
+          iconAnchor: [60, 13],
+        });
+        const marker = L.marker([stat.avgLat, stat.avgLng], { icon: hubIcon }).addTo(layer);
+        marker.on('click', () => {
+          setSelectedArea(stat.location);
+          setOriginIdx(0);
+          setSelectedJobId('');
+        });
+        marker.bindTooltip(
+          `${escapeHtml(stat.location)}: ${stat.count} việc · ${stat.minSal}–${stat.maxSal} Tr/tháng`,
+          { direction: 'top' }
+        );
+      });
+      if (bounds.length > 1) {
+        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 7 });
+      } else {
+        map.setView(ALL_VN_CENTER, 6);
+      }
+    } else {
+      map.setView(areaConfig.center, areaConfig.zoom);
 
-    // Draw job pins
-    cityJobs.forEach((job) => {
-      if (!job.lat || !job.lng) return;
-      const isActive = selectedJob?.id === job.id;
-      const bg = isActive ? '#1D4ED8' : '#FFFFFF';
-      const fg = isActive ? '#FFFFFF' : '#090E1A';
-      const border = isActive ? '#1E3A8A' : '#1D4ED8';
+      // Draw user's starting district/KCN pin
+      const homeIcon = L.divIcon({
+        className: 'viecai-home-pin',
+        html: `<div style="background:#0F172A;color:#FFFFFF;font-size:11px;font-weight:700;padding:4px 8px;border-radius:8px;border:2px solid #FFFFFF;box-shadow:0 4px 12px rgba(15,23,42,0.28);white-space:nowrap;">Điểm xuất phát</div>`,
+        iconSize: [108, 28],
+        iconAnchor: [54, 14],
+      });
+      L.marker([originPoint.lat, originPoint.lng], { icon: homeIcon })
+        .addTo(layer)
+        .bindPopup(`<strong>Điểm xuất phát:</strong><br/>${escapeHtml(originPoint.name)}`);
 
-      const jobIcon = L.divIcon({
-        className: 'viecai-job-pin',
-        html: `<div style="background:${bg};color:${fg};font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;border:2px solid ${border};box-shadow:0 4px 12px rgba(9,14,26,0.22);white-space:nowrap;cursor:pointer;">${job.salaryMin}-${job.salaryMax} Tr</div>`,
-        iconSize: [76, 28],
-        iconAnchor: [38, 14],
+      // Draw job pins (cap at 80 highest-paying pins per province to keep map silky smooth)
+      const pinsToRender = cityJobs.slice(0, 80);
+      pinsToRender.forEach((job) => {
+        if (!job.lat || !job.lng) return;
+        const isActive = selectedJob?.id === job.id;
+        const bg = isActive ? '#1D4ED8' : '#FFFFFF';
+        const fg = isActive ? '#FFFFFF' : '#090E1A';
+        const border = isActive ? '#1E3A8A' : '#1D4ED8';
+
+        const jobIcon = L.divIcon({
+          className: 'viecai-job-pin',
+          html: `<div style="background:${bg};color:${fg};font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;border:2px solid ${border};box-shadow:0 4px 12px rgba(9,14,26,0.22);white-space:nowrap;cursor:pointer;">${job.salaryMin}-${job.salaryMax} Tr</div>`,
+          iconSize: [76, 28],
+          iconAnchor: [38, 14],
+        });
+
+        const marker = L.marker([job.lat, job.lng], { icon: jobIcon }).addTo(layer);
+        marker.on('click', () => setSelectedJobId(job.id));
+        marker.bindPopup(
+          `<div style="min-width:180px;"><strong>${escapeHtml(job.title)}</strong><br/><span style="color:#1D4ED8;font-weight:700;">${escapeHtml(job.salaryLabel)}</span><br/><small>${escapeHtml(job.companyName)} · ${escapeHtml(job.district || job.location)}</small></div>`
+        );
       });
 
-      const marker = L.marker([job.lat, job.lng], { icon: jobIcon }).addTo(layer);
-      marker.on('click', () => setSelectedJobId(job.id));
-      marker.bindPopup(
-        `<div style="min-width:180px;"><strong>${job.title}</strong><br/><span style="color:#1D4ED8;font-weight:700;">${job.salaryLabel}</span><br/><small>${job.companyName} · ${job.district || job.location}</small></div>`
-      );
-    });
-
-    // Draw commute polyline between origin and selected job
-    if (selectedJob?.lat && selectedJob?.lng) {
-      L.polyline(
-        [
-          [originPoint.lat, originPoint.lng],
-          [selectedJob.lat, selectedJob.lng],
-        ],
-        {
-          color: '#1D4ED8',
-          weight: 3,
-          dashArray: '6, 8',
-          opacity: 0.85,
-        }
-      ).addTo(layer);
+      // Draw commute polyline between origin and selected job
+      if (selectedJob?.lat && selectedJob?.lng) {
+        L.polyline(
+          [
+            [originPoint.lat, originPoint.lng],
+            [selectedJob.lat, selectedJob.lng],
+          ],
+          {
+            color: '#1D4ED8',
+            weight: 3,
+            dashArray: '6, 8',
+            opacity: 0.85,
+          }
+        ).addTo(layer);
+      }
     }
 
     const timer = window.setTimeout(() => map.invalidateSize(), 120);
     return () => window.clearTimeout(timer);
-  }, [tab, cityConfig, originPoint, cityJobs, selectedJob]);
+  }, [tab, selectedArea, areaStats, areaConfig, originPoint, cityJobs, selectedJob]);
 
   // Cleanup map when switching away from map tab or unmounting
   useEffect(() => {
     if (tab !== 'map' && mapInstanceRef.current) {
       mapInstanceRef.current.remove();
       mapInstanceRef.current = null;
+      tileLayerRef.current = null;
       layerGroupRef.current = null;
     }
   }, [tab]);
@@ -212,6 +453,7 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
+        tileLayerRef.current = null;
       }
     };
   }, []);
@@ -440,51 +682,101 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
       {/* TAB 1: FREE OPENSTREETMAP JOB MAP */}
       {tab === 'map' && (
         <div className="space-y-4">
-          {/* City & Commute Origin Bar */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2">
-              {(['TP. Hồ Chí Minh', 'Hà Nội', 'Đà Nẵng'] as const).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => {
-                    setCity(c);
+          {/* Nationwide Region Bar + Free Map Style Switcher */}
+          <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {quickRegions.map((c) => {
+                const count =
+                  c === 'Toàn quốc'
+                    ? mappedActiveJobs.length
+                    : areaStats.find((a) => a.location === c)?.count || 0;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => {
+                      setSelectedArea(c);
+                      setOriginIdx(0);
+                      setSelectedJobId('');
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      selectedArea === c
+                        ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-600'
+                    }`}
+                  >
+                    {c} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 shrink-0">
+                  <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                  Tỉnh / KCN ({areaStats.length}):
+                </label>
+                <select
+                  value={selectedArea}
+                  onChange={(e) => {
+                    setSelectedArea(e.target.value);
                     setOriginIdx(0);
                     setSelectedJobId('');
                   }}
-                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                    city === c
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-700'
-                  }`}
+                  className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-800 dark:text-slate-100"
                 >
-                  {c}
-                </button>
-              ))}
-            </div>
+                  {availableAreaNames.map((name) => {
+                    const count =
+                      name === 'Toàn quốc'
+                        ? mappedActiveJobs.length
+                        : areaStats.find((a) => a.location === name)?.count || 0;
+                    return (
+                      <option key={name} value={name}>
+                        {name} ({count} việc)
+                      </option>
+                    );
+                  })}
+                </select>
 
-            <div className="flex flex-wrap items-center gap-2.5 text-xs">
-              <span className="text-slate-500 inline-flex items-center gap-1">
-                <Navigation className="w-3.5 h-3.5 text-emerald-700" />
-                Nơi ở của bạn:
-              </span>
-              <select
-                value={originIdx}
-                onChange={(e) => setOriginIdx(Number(e.target.value))}
-                className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800"
-              >
-                {cityConfig.districts.map((d, idx) => (
-                  <option key={d.name} value={idx}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
+                <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 shrink-0 sm:ml-2">
+                  <Navigation className="w-3.5 h-3.5 text-emerald-600" />
+                  Điểm đi:
+                </span>
+                <select
+                  value={originIdx}
+                  onChange={(e) => setOriginIdx(Number(e.target.value))}
+                  className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 max-w-[230px]"
+                >
+                  {areaConfig.districts.map((d, idx) => (
+                    <option key={d.name} value={idx}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Layers className="w-3.5 h-3.5 text-slate-500" />
+                <select
+                  value={mapStyle}
+                  onChange={(e) => setMapStyle(e.target.value as MapStyleId)}
+                  aria-label="Chọn lớp bản đồ miễn phí"
+                  className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100"
+                >
+                  {(Object.keys(FREE_MAP_LAYERS) as MapStyleId[]).map((id) => (
+                    <option key={id} value={id}>
+                      {FREE_MAP_LAYERS[id].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Interactive Leaflet OpenStreetMap Canvas */}
-            <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {/* Interactive Leaflet Multi-Provider Free Map Canvas */}
+            <div className="lg:col-span-8 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div ref={mapContainerRef} className="w-full h-[480px]" />
             </div>
 
@@ -533,12 +825,12 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
                 </div>
               )}
 
-              {/* Jobs in Selected City */}
+              {/* Jobs in Selected Area */}
               <div className="viecai-card rounded-xl p-4 space-y-2.5 max-h-[300px] overflow-y-auto">
                 <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  Việc làm tại {city} ({cityJobs.length})
+                  Việc làm tại {selectedArea} ({cityJobs.length})
                 </div>
-                {cityJobs.map((job) => {
+                {cityJobs.slice(0, 60).map((job) => {
                   const active = selectedJob?.id === job.id;
                   const dist =
                     job.lat && job.lng
@@ -579,14 +871,40 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
       {/* TAB 2: SALARY SURVEY & ANONYMOUS COMPANY REVIEWS */}
       {tab === 'reviews' && (
         <div className="space-y-6">
-          {/* Salary Survey Bar Chart */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          {/* Regional Salary Overview across 12 Provinces / KCN (Live from Active Jobs) */}
+          <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Bản đồ mặt bằng lương theo khu vực & KCN toàn quốc (Triệu VNĐ / tháng)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tổng hợp trực tiếp từ {mappedActiveJobs.length} tin đang tuyển tại {areaStats.length} tỉnh/thành & khu công nghiệp (Min · Trung bình · Max).
+              </p>
+            </div>
+            <div className="h-[320px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={regionalSalaryChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="region" tick={{ fontSize: 11, fill: '#475569' }} />
+                  <YAxis tick={{ fontSize: 11, fill: '#475569' }} unit=" Tr" />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="min" name="Mức khởi điểm thấp nhất" fill="#94A3B8" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="avg" name="Trung bình khu vực" fill="#1D4ED8" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="max" name="Mức trần cao nhất" fill="#F59E0B" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Salary Survey Bar Chart */}
+          <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 Khảo sát mặt bằng lương thị trường Việt Nam 2026–2027 (Triệu VNĐ / tháng Gross)
               </h2>
-              <p className="text-xs text-slate-500">
-                Tổng hợp mức lương trung vị thực tế theo 4 cấp bậc tại TP.HCM, Hà Nội & Đà Nẵng.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tổng hợp mức lương trung vị theo 4 cấp bậc trên toàn quốc (TP.HCM, Hà Nội, Đà Nẵng & các cụm KCN trọng điểm Bắc – Trung – Nam).
               </p>
             </div>
             <div className="h-[320px] w-full">
