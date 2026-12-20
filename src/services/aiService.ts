@@ -1,13 +1,28 @@
 import { AIJobRecommendation, CVDocument, Job, TalentProfile } from '../types';
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function resolveApiUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  return `${API_BASE_URL}${url.startsWith('/') ? url : `/${url}`}`;
+}
+
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
+  const endpoint = resolveApiUrl(url);
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
+    if (res.status === 404 && !isJson) {
+      throw new Error(
+        `Không tìm thấy backend AI (${url}) trên tên miền hiện tại (HTTP 404). Hãy triển khai kèm serverless API (/api/index) hoặc cấu hình biến môi trường VITE_API_BASE_URL trỏ về máy chủ Express rồi build lại.`
+      );
+    }
     throw new Error(data.error || `Yêu cầu AI thất bại (HTTP ${res.status})`);
   }
   return data as T;

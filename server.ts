@@ -14,6 +14,31 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '12mb' }));
 
+const ALLOWED_ORIGINS = new Set(
+  [
+    'https://viecai.asia',
+    'https://www.viecai.asia',
+    ...(process.env.ALLOWED_ORIGIN ? process.env.ALLOWED_ORIGIN.split(',') : []),
+  ]
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin?.replace(/\/+$/, '');
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -24,14 +49,43 @@ const AI_MODEL = 'gemini-4-hydrogen';
 function sendAiError(res: express.Response, err: unknown, fallbackMsg: string) {
   const message = err instanceof Error ? err.message : String(err);
   console.error('[ViecAI Server Error]:', message);
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: `${fallbackMsg}: Máy chủ chưa được cấu hình GEMINI_API_KEY.`,
+    });
+    return;
+  }
+
   const status =
     message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
       ? 429
       : message.includes('403') || message.includes('PERMISSION_DENIED') || message.includes('API_KEY')
         ? 403
-        : 500;
-  res.status(status).json({ error: `${fallbackMsg}: ${message}` });
+        : message.includes('404') || message.includes('NOT_FOUND')
+          ? 404
+          : message.includes('503') || message.includes('UNAVAILABLE') || message.includes('high demand')
+            ? 503
+            : 500;
+
+  const friendlyDetail =
+    status === 503
+      ? 'Dịch vụ AI đang quá tải tạm thời, vui lòng thử lại sau ít phút.'
+      : status === 429
+        ? 'Vượt giới hạn lượt gọi AI tạm thời, vui lòng thử lại sau.'
+        : message;
+
+  res.status(status).json({ error: `${fallbackMsg}: ${friendlyDetail}` });
 }
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'viecai-api',
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    model: AI_MODEL,
+  });
+});
 
 // 1. AI Resume Screening & Job Matching
 app.post('/api/ai/match-candidate', async (req, res) => {
@@ -1287,6 +1341,11 @@ app.post('/api/alerts/send-bot', async (req, res) => {
   }
 });
 
+// JSON 404 guard for unknown /api/* routes (must stay before Vite/static SPA fallback)
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Không tìm thấy API route yêu cầu trên máy chủ ViecAi.asia.' });
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -1311,4 +1370,14 @@ async function startServer() {
   });
 }
 
-startServer();
+export default app;
+
+const isVercel = Boolean(process.env.VERCEL);
+const isDirectRun =
+  !isVercel &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectRun) {
+  startServer();
+}
