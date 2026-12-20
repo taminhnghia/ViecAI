@@ -23,6 +23,11 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
         `Không tìm thấy backend AI (${url}) trên tên miền hiện tại (HTTP 404). Hãy triển khai kèm serverless API (/api/index) hoặc cấu hình biến môi trường VITE_API_BASE_URL trỏ về máy chủ Express rồi build lại.`
       );
     }
+    if (res.status >= 500 && !isJson) {
+      throw new Error(
+        `Máy chủ AI gặp lỗi khởi chạy (${url}, HTTP ${res.status}). Hãy kiểm tra Vercel Logs và trạng thái ${resolveApiUrl('/api/health')}.`
+      );
+    }
     throw new Error(data.error || `Yêu cầu AI thất bại (HTTP ${res.status})`);
   }
   return data as T;
