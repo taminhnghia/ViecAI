@@ -48,7 +48,61 @@ function getAiClient(): GoogleGenAI {
   return cachedAi;
 }
 
-const AI_MODEL = 'gemini-4-hydrogen';
+const AI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+const FREE_MODEL_CHAIN = [AI_MODEL, 'gemini-helium', 'gemini-4-hydrogen'].filter(
+  (m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx
+);
+
+function isRetryableModelError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (msg.includes('api_key') || msg.includes('permission_denied') || msg.includes('403')) {
+    return false;
+  }
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('timeout') ||
+    msg.includes('404') ||
+    msg.includes('not_found') ||
+    msg.includes('500')
+  );
+}
+
+async function createInteractionWithFallback(params: Record<string, any>): Promise<any> {
+  const client = getAiClient();
+  const baseModel = typeof params.model === 'string' ? params.model : AI_MODEL;
+  const candidates = [baseModel, ...FREE_MODEL_CHAIN].filter(
+    (m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx
+  );
+  let lastErr: unknown;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const attempt = client.interactions.create({ ...params, model } as any);
+      attempt.catch(() => {});
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout after 18s on ${model}`)), 18000);
+      });
+      return await Promise.race([attempt, timeout]);
+    } catch (err) {
+      lastErr = err;
+      const canRetry = i < candidates.length - 1 && isRetryableModelError(err);
+      console.warn(
+        `[ViecAI Model Fallback] ${model} failed (${err instanceof Error ? err.message : String(err)})${canRetry ? ' -> switching to next free Gemini model' : ''}`
+      );
+      if (!canRetry) throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw lastErr;
+}
 
 function sendAiError(res: express.Response, err: unknown, fallbackMsg: string) {
   const message = err instanceof Error ? err.message : String(err);
@@ -88,6 +142,7 @@ app.get('/api/health', (_req, res) => {
     service: 'viecai-api',
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     model: AI_MODEL,
+    fallbackModels: FREE_MODEL_CHAIN,
   });
 });
 
@@ -118,7 +173,7 @@ HỒ SƠ ỨNG VIÊN:
 
 Đánh giá điểm tương thích từ 0 đến 100, nêu rõ điểm mạnh phù hợp, kỹ năng còn thiếu và lời khuyên ngắn gọn để tăng tỷ lệ trúng tuyển.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -185,7 +240,7 @@ Hồ sơ ứng viên:
 Danh sách việc làm:
 ${JSON.stringify(compactJobs)}`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -242,7 +297,7 @@ ${JSON.stringify({
   experiences: cv.experiences,
 }).slice(0, 4000)}`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -296,7 +351,7 @@ app.post('/api/ai/career-chat', async (req, res) => {
       .map((m: any) => `${m.role === 'user' ? 'Người dùng' : 'Cố vấn ViecAi.asia'}: ${String(m.text || '').slice(0, 1200)}`)
       .join('\n');
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       system_instruction: `Bạn là Cố vấn Nghề nghiệp 24/7 của nền tảng tuyển dụng ViecAi.asia tại Việt Nam.
 Tư vấn tận tâm, thực tế về: định hướng nghề nghiệp, đàm phán lương theo mặt bằng thị trường Việt Nam (Triệu VNĐ), chuẩn bị phỏng vấn, viết CV chuẩn ATS, chuyển ngành và kỹ năng phát triển sự nghiệp.
@@ -331,7 +386,7 @@ Nội dung câu trả lời của ứng viên:
 
 Chấm điểm từ 0 đến 100 theo mô hình STAR (Situation - Task - Action - Result), đánh giá độ tự tin/mạch lạc, nêu điểm mạnh, điểm cần cải thiện và gợi ý câu trả lời mẫu ngắn gọn bằng tiếng Việt.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -378,7 +433,7 @@ app.post('/api/ai/generate-jd', async (req, res) => {
 
 Trả về JSON gồm mô tả công việc (description), danh sách yêu cầu (requirements, 4-5 ý), phúc lợi nổi bật (benefits, 4-5 ý), và bộ kỹ năng chính (skills, 5-7 từ khóa).`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -432,7 +487,7 @@ app.post('/api/ai/parse-cv', async (req, res) => {
       });
     }
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: inputBlocks,
       store: false,
@@ -520,7 +575,7 @@ Trả về JSON gồm:
 - negotiationScript: 1 mẫu tin nhắn/email phản hồi HR lịch sự, chuyên nghiệp, thuyết phục
 - tactics: 3 chiến thuật thương lượng thực tế (lương cứng, thưởng ký hợp đồng, review sớm 6 tháng, ESOP/Hybrid).`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -565,7 +620,7 @@ Trả về JSON tiếng Việt gồm:
 - missingSkills: danh sách 4-6 kỹ năng trọng yếu còn thiếu
 - phases: 3 giai đoạn hành động cụ thể, mỗi giai đoạn có title, duration (VD: "Tháng 1 - 2"), focus (trọng tâm học & thực hành), deliverable (sản phẩm/dự án thực tế để ghi vào CV).`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -620,7 +675,7 @@ Dựa trên yêu cầu tuyển dụng: "${String(queryText).slice(0, 500)}"
 Hãy đưa ra 1 câu nhận định tổng quan (summary) và chấm điểm (0-100) kèm lý do ngắn gọn bằng tiếng Việt cho từng ứng viên trong danh sách dưới đây (sắp xếp từ cao đến thấp, dùng đúng "id" làm "talentId"):
 ${JSON.stringify(talentList.slice(0, 12))}`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -684,7 +739,7 @@ HỒ SƠ / CV HIỆN TẠI CỦA ỨNG VIÊN:
 
 Trả về JSON gồm: điểm ATS hiện tại (0-100), các từ khóa quan trọng trong JD còn thiếu trong CV, đoạn tóm tắt mục tiêu nghề nghiệp đã được viết lại khớp JD, 3 gạch đầu dòng kinh nghiệm định lượng (Action + Metric) gợi ý đưa vào CV, 1 bức thư ứng tuyển ngắn gọn thuyết phục (120-180 chữ) và 1 tin nhắn mở đầu thân thiện chuyên nghiệp để gửi trực tiếp cho HR.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -739,7 +794,7 @@ ${String(contractText).slice(0, 5000)}
 Kiểm tra các điểm quan trọng: lương thử việc (>= 85% lương chính thức, tối đa 60 ngày với trình độ đại học), mức đóng BHXH trên lương cơ bản, điều khoản phạt nghỉ việc/bồi thường trái luật, điều khoản không cạnh tranh (NDA/NCA) quá rộng, thời giờ làm việc & lương OT, ngày phép năm (>= 12 ngày), và tính minh bạch thưởng.
 Trả về JSON tiếng Việt rõ ràng, khách quan (lưu ý tính chất tham khảo).`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -795,7 +850,7 @@ Kỹ năng ứng viên: ${Array.isArray(candidateSkills) ? candidateSkills.slice
 
 Hãy tạo 1 chân dung người phỏng vấn thực tế (interviewerPersona), lời chào mở màn ngắn gọn (openingRemark), và đúng 3 câu hỏi phỏng vấn sắc bén theo đúng công ty/vị trí (xoáy vào tình huống thực tế và điểm yếu/khoảng trống kỹ năng giữa CV và JD), kèm gợi ý trả lời theo mô hình STAR.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -860,7 +915,7 @@ Trả về JSON tiếng Việt gồm:
 - customInterviewQuestions: đúng 5 câu hỏi phỏng vấn riêng cho ứng viên này
 - politeRejectionDraft: mẫu tin nhắn từ chối cực kỳ lịch sự, có góp ý tích cực giúp giữ gìn thương hiệu tuyển dụng (Employer Branding).`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -922,7 +977,7 @@ TIN TUYỂN DỤNG:
 
 Trả về JSON tiếng Việt ngắn gọn, khách quan, thực tế cho ứng viên Việt Nam.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -1002,7 +1057,7 @@ Hãy soạn một Thư mời nhận việc (Official Job Offer Letter) trang tr�
 
 Trả về JSON với các trường rõ ràng để HR có thể chỉnh sửa, gửi email hoặc xuất PDF ngay.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -1071,7 +1126,7 @@ Hãy chấm điểm câu trả lời phỏng vấn bằng giọng nói của ứ
 
 Hãy đánh giá 3 chỉ số (0–100): Độ tự tin (confidenceScore), Tốc độ & độ mạch lạc (paceClarityScore), Chất lượng nội dung STAR (contentScore), điểm tổng (overallScore), nhận xét tốc độ nói, điểm mạnh, điểm cần cải thiện, mẹo chốt lương liên quan và 1 câu trả lời mẫu ấn tượng.`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
@@ -1145,7 +1200,7 @@ Yêu cầu trả JSON tiếng Việt chuẩn xác:
 3. sprint14Days: đúng 3 chặng (Ngày 1–4, Ngày 5–9, Ngày 10–14) với chủ đề, bài tập thực hành 45 phút/ngày và sản phẩm đầu ra bỏ vào CV/Portfolio.
 4. miniQuiz: đúng 3 câu hỏi trắc nghiệm thực tế xoay quanh các kỹ năng còn thiếu (mỗi câu 4 đáp án A/B/C/D, correctIndex từ 0 đến 3, và giải thích ngắn gọn).`;
 
-    const interaction = await getAiClient().interactions.create({
+    const interaction = await createInteractionWithFallback({
       model: AI_MODEL,
       input: prompt,
       store: false,
