@@ -31,7 +31,16 @@ import {
   Highlighter,
   Flame,
   GraduationCap,
+  Navigation,
+  Map as MapIcon,
+  Calendar,
+  Share2,
+  Check,
+  Lock,
 } from 'lucide-react';
+import { CompanyBrandMark, CompanyVisualCover } from './CompanyVisual';
+import { LocationPicker } from './LocationPicker';
+import { getJobDeadlineInfo } from '../utils/jobDeadline';
 import {
   AIJobRecommendation,
   ApplicationRecord,
@@ -95,8 +104,29 @@ interface JobsPortalViewProps {
   onPracticeJobInterview: (job: Job) => void;
   onOpenSkillPassport: () => void;
   onOpenKanban?: () => void;
+  onOpenMapView?: () => void;
   onToggleAutoMatch?: (enabled: boolean) => Promise<void>;
   onSaveAssessment?: (record: Omit<AssessmentRecord, 'id' | 'createdAt'>) => Promise<void>;
+  hasMoreServerJobs?: boolean;
+  loadingMoreServerJobs?: boolean;
+  onLoadMoreServerJobs?: () => Promise<void>;
+}
+
+function calcDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function isExecutiveJob(job: Job): boolean {
+  return /trưởng nhóm|trưởng phòng|giám đốc|tổng giám đốc|c-level|head|director|vp |ceo|cfo|cto|cmo|coo|cdo|managing director|general manager/i.test(
+    `${job.level} ${job.title}`
+  );
 }
 
 const WORK_MODE_LABELS: Record<Job['workMode'], string> = {
@@ -170,8 +200,12 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   onPracticeJobInterview,
   onOpenSkillPassport,
   onOpenKanban,
+  onOpenMapView,
   onToggleAutoMatch,
   onSaveAssessment,
+  hasMoreServerJobs = false,
+  loadingMoreServerJobs = false,
+  onLoadMoreServerJobs,
 }) => {
   const [keyword, setKeyword] = useState('');
   const [location, setLocation] = useState('Tất cả địa điểm');
@@ -183,8 +217,14 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   const [onlyHighResponse, setOnlyHighResponse] = useState(false);
   const [onlySaved, setOnlySaved] = useState(false);
   const [onlyApplied, setOnlyApplied] = useState(false);
-  const [quickFilter, setQuickFilter] = useState<'all' | 'verified' | 'urgent' | 'remote' | 'junior' | 'high_salary' | 'fast_hr'>('all');
+  const [quickFilter, setQuickFilter] = useState<'all' | 'executive' | 'verified' | 'urgent' | 'expiring_soon' | 'remote' | 'junior' | 'high_salary' | 'fast_hr'>('all');
   const [visibleCount, setVisibleCount] = useState<number>(24);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [radiusKm, setRadiusKm] = useState<number>(0);
+  const [geoLoading, setGeoLoading] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
+  const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
+  const [gpsAlertSavedMsg, setGpsAlertSavedMsg] = useState<string | null>(null);
   const [savedJobIds, setSavedJobIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('viecai-saved-jobs');
@@ -241,24 +281,78 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     [jobs]
   );
 
-  // Consume Command Palette natural-language presets
+  // Consume Command Palette, Company Booths & Map presets — guarantee target JD opens on both mobile & desktop
   useEffect(() => {
     if (!externalFilterPreset) return;
-    if (externalFilterPreset.keyword !== undefined) setKeyword(externalFilterPreset.keyword);
-    if (externalFilterPreset.location) setLocation(externalFilterPreset.location);
-    if (externalFilterPreset.category) setCategory(externalFilterPreset.category);
-    if (externalFilterPreset.workMode) setWorkMode(externalFilterPreset.workMode);
-    if (externalFilterPreset.minSalary !== undefined) setMinSalary(externalFilterPreset.minSalary);
-    if (externalFilterPreset.onlyUrgent !== undefined) setOnlyUrgent(externalFilterPreset.onlyUrgent);
-    if (externalFilterPreset.onlySaved !== undefined) setOnlySaved(externalFilterPreset.onlySaved);
     if (externalFilterPreset.selectedJobId) {
+      setKeyword('');
+      setLocation('Tất cả địa điểm');
+      setCategory('Tất cả ngành nghề');
+      setLevel('Tất cả cấp bậc');
+      setWorkMode('all');
+      setMinSalary(0);
+      setOnlyUrgent(false);
+      setOnlyHighResponse(false);
+      setOnlySaved(false);
+      setOnlyApplied(false);
+      setQuickFilter('all');
+      setRadiusKm(0);
       setActiveJobId(externalFilterPreset.selectedJobId);
+      setMatchResult(null);
+      setMatchError(null);
+      setTailorResult(null);
+      setTailorError(null);
+      setRedFlagResult(null);
+      setRedFlagError(null);
+      setApplySuccessJobId(null);
+      setCoverLetter('');
       setLayoutMode('split');
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setMobileDetailOpen(true);
+      }
+      const idx = activeJobs.findIndex((j) => j.id === externalFilterPreset.selectedJobId);
+      if (idx >= 24) setVisibleCount(Math.min(activeJobs.length, idx + 12));
+    } else {
+      if (externalFilterPreset.keyword !== undefined) setKeyword(externalFilterPreset.keyword);
+      if (externalFilterPreset.location) setLocation(externalFilterPreset.location);
+      if (externalFilterPreset.category) setCategory(externalFilterPreset.category);
+      if (externalFilterPreset.workMode) setWorkMode(externalFilterPreset.workMode);
+      if (externalFilterPreset.minSalary !== undefined) setMinSalary(externalFilterPreset.minSalary);
+      if (externalFilterPreset.onlyUrgent !== undefined) setOnlyUrgent(externalFilterPreset.onlyUrgent);
+      if (externalFilterPreset.onlySaved !== undefined) setOnlySaved(externalFilterPreset.onlySaved);
     }
-    const el = document.getElementById('job-feed');
-    if (el) el.scrollIntoView({ behavior: 'smooth' });
+    window.setTimeout(() => {
+      const el = document.getElementById('job-feed');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
     onConsumeFilterPreset?.();
-  }, [externalFilterPreset, onConsumeFilterPreset]);
+  }, [externalFilterPreset, onConsumeFilterPreset, activeJobs]);
+
+  const handleRequestGeolocation = () => {
+    setGeoError(null);
+    if (userCoords && radiusKm > 0) {
+      setRadiusKm(0);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGeoError('Trình duyệt không hỗ trợ định vị GPS.');
+      return;
+    }
+    setGeoLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setRadiusKm((prev) => (prev > 0 ? prev : 30));
+        setLocation('Tất cả địa điểm');
+        setGeoLoading(false);
+      },
+      () => {
+        setGeoError('Chưa được cấp quyền vị trí. Bạn vẫn có thể chọn tỉnh/thành thủ công.');
+        setGeoLoading(false);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+    );
+  };
 
   const [autoMatchLocal, setAutoMatchLocal] = useState<boolean>(
     userProfile?.autoMatchEnabled !== false
@@ -308,16 +402,31 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       if (onlyApplied && !appliedJobIds.has(job.id)) {
         return false;
       }
+      if (quickFilter === 'executive' && !isExecutiveJob(job)) return false;
       if (quickFilter === 'verified' && !job.taxVerifiedCompany) return false;
       if (quickFilter === 'urgent' && !job.isUrgent) return false;
+      if (quickFilter === 'expiring_soon') {
+        const dl = getJobDeadlineInfo(job.deadline);
+        if (dl.status !== 'urgent') return false;
+      }
       if (quickFilter === 'remote' && job.workMode !== 'remote') return false;
       if (quickFilter === 'junior' && job.level !== 'Fresher' && job.level !== 'Junior') return false;
       if (quickFilter === 'high_salary' && job.salaryMax < 40) return false;
       if (quickFilter === 'fast_hr' && (job.responseRatePct ?? 0) < 92) return false;
+      if (userCoords && radiusKm > 0 && job.workMode !== 'remote') {
+        if (typeof job.lat !== 'number' || typeof job.lng !== 'number') return false;
+        const d = calcDistanceKm(userCoords.lat, userCoords.lng, job.lat, job.lng);
+        if (d > radiusKm) return false;
+      }
       return true;
     });
 
     return [...list].sort((a, b) => {
+      if (userCoords && radiusKm > 0) {
+        const da = typeof a.lat === 'number' && typeof a.lng === 'number' ? calcDistanceKm(userCoords.lat, userCoords.lng, a.lat, a.lng) : 99999;
+        const db = typeof b.lat === 'number' && typeof b.lng === 'number' ? calcDistanceKm(userCoords.lat, userCoords.lng, b.lat, b.lng) : 99999;
+        return da - db;
+      }
       if (sortBy === 'salary') return b.salaryMax - a.salaryMax;
       if (sortBy === 'response') return (b.responseRatePct ?? 90) - (a.responseRatePct ?? 90);
       if (sortBy === 'ai') {
@@ -342,6 +451,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     savedJobIds,
     appliedJobIds,
     quickFilter,
+    userCoords,
+    radiusKm,
     sortBy,
     aiRecs,
   ]);
@@ -349,8 +460,10 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   const quickCounts = useMemo(
     () => ({
       all: activeJobs.length,
+      executive: activeJobs.filter((j) => isExecutiveJob(j)).length,
       verified: activeJobs.filter((j) => Boolean(j.taxVerifiedCompany)).length,
       urgent: activeJobs.filter((j) => Boolean(j.isUrgent)).length,
+      expiring_soon: activeJobs.filter((j) => getJobDeadlineInfo(j.deadline).status === 'urgent').length,
       remote: activeJobs.filter((j) => j.workMode === 'remote').length,
       junior: activeJobs.filter((j) => j.level === 'Fresher' || j.level === 'Junior').length,
       high_salary: activeJobs.filter((j) => j.salaryMax >= 40).length,
@@ -366,12 +479,17 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
 
   useEffect(() => {
     setVisibleCount(24);
-  }, [keyword, location, category, level, workMode, minSalary, onlyUrgent, onlyHighResponse, onlySaved, onlyApplied, quickFilter, sortBy]);
+  }, [keyword, location, category, level, workMode, minSalary, onlyUrgent, onlyHighResponse, onlySaved, onlyApplied, quickFilter, radiusKm, sortBy]);
 
   const selectedJob = useMemo(() => {
-    if (!filteredJobs.length) return null;
-    return filteredJobs.find((j) => j.id === activeJobId) || filteredJobs[0];
-  }, [filteredJobs, activeJobId]);
+    if (activeJobId) {
+      const fromFiltered = filteredJobs.find((j) => j.id === activeJobId);
+      if (fromFiltered) return fromFiltered;
+      const fromAll = activeJobs.find((j) => j.id === activeJobId);
+      if (fromAll) return fromAll;
+    }
+    return filteredJobs[0] || null;
+  }, [filteredJobs, activeJobs, activeJobId]);
 
   useEffect(() => {
     if (!selectedCvId && userCVs[0]?.id) {
@@ -567,9 +685,52 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     }
   };
 
+  const handleShareJobLink = async (job: Job) => {
+    const shareUrl = `${window.location.origin}/?job=${encodeURIComponent(job.id)}`;
+    try {
+      window.history.replaceState(null, '', `/?job=${encodeURIComponent(job.id)}`);
+    } catch {
+      // ignore history errors in sandboxed iframes
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedJobId(job.id);
+      window.setTimeout(() => setCopiedJobId((curr) => (curr === job.id ? null : curr)), 2200);
+    } catch {
+      setCopiedJobId(job.id);
+      window.setTimeout(() => setCopiedJobId((curr) => (curr === job.id ? null : curr)), 2200);
+    }
+  };
+
+  const handleSaveGpsAlert = () => {
+    if (!userCoords || radiusKm <= 0) return;
+    const payload = {
+      lat: userCoords.lat,
+      lng: userCoords.lng,
+      radiusKm,
+      keyword: keyword.trim(),
+      category,
+      savedAt: new Date().toISOString(),
+    };
+    try {
+      const existingRaw = localStorage.getItem('viecai-gps-alerts');
+      const existing = existingRaw ? JSON.parse(existingRaw) : [];
+      const next = [payload, ...(Array.isArray(existing) ? existing : [])].slice(0, 10);
+      localStorage.setItem('viecai-gps-alerts', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+    setGpsAlertSavedMsg(`Đã lưu cảnh báo GPS (${radiusKm} km · ${filteredJobs.length} việc khớp hiện tại)`);
+    window.setTimeout(() => setGpsAlertSavedMsg(null), 4000);
+  };
+
   const handleSubmitApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedJob) return;
+    if (getJobDeadlineInfo(selectedJob.deadline).status === 'expired') {
+      setMatchError('Vị trí này đã hết hiệu lực tuyển dụng nên tạm khóa nhận hồ sơ mới.');
+      return;
+    }
     if (!userProfile) {
       onRequireAuth();
       return;
@@ -617,6 +778,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     setOnlySaved(false);
     setOnlyApplied(false);
     setQuickFilter('all');
+    setRadiusKm(0);
+    setGeoError(null);
   };
 
   const hasActiveFilters =
@@ -630,7 +793,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
     onlyHighResponse ||
     onlySaved ||
     onlyApplied ||
-    quickFilter !== 'all';
+    quickFilter !== 'all' ||
+    radiusKm > 0;
 
   const readinessSteps = [
     {
@@ -727,9 +891,32 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </>
                 )}
               </div>
-              <h3 className="text-xl font-extrabold text-slate-950 dark:text-white leading-snug tracking-tight">
-                {job.title}
-              </h3>
+              <div className="flex items-start gap-2.5 pt-0.5">
+                {(() => {
+                  const brandComp = companies.find((c) => c.id === job.companyId);
+                  return brandComp ? <CompanyBrandMark company={brandComp} size="sm" className="mt-0.5" /> : null;
+                })()}
+                <h3 className="text-xl font-extrabold text-slate-950 dark:text-white leading-snug tracking-tight">
+                  {job.title}
+                </h3>
+              </div>
+              {(() => {
+                const dl = getJobDeadlineInfo(job.deadline);
+                return (
+                  <div
+                    className={`inline-flex items-center gap-1.5 text-xs font-semibold pt-1 ${
+                      dl.status === 'expired'
+                        ? 'text-red-600 dark:text-red-400'
+                        : dl.status === 'urgent'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5 shrink-0" />
+                    <span>{dl.detailLabel}</span>
+                  </div>
+                );
+              })()}
             </div>
             {inModal && (
               <button
@@ -861,6 +1048,24 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
             >
               <Bookmark className={`w-3.5 h-3.5 ${savedJobIds.includes(job.id) ? 'fill-amber-500 text-amber-500' : ''}`} />
               {savedJobIds.includes(job.id) ? 'Đã lưu' : 'Lưu tin'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleShareJobLink(job)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl hover:border-blue-600 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {copiedJobId === job.id ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Đã chép link
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                  Chia sẻ
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -1175,6 +1380,30 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 Nhắn tin cho HR
               </button>
             </div>
+          ) : getJobDeadlineInfo(job.deadline).status === 'expired' ? (
+            <div className="p-4 bg-red-50/90 dark:bg-red-950/35 border border-red-200 dark:border-red-900/70 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Lock className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-bold text-red-900 dark:text-red-200">
+                    Vị trí này đã hết hiệu lực tuyển dụng ({getJobDeadlineInfo(job.deadline).dateText})
+                  </div>
+                  <div className="text-xs text-red-700 dark:text-red-300 mt-0.5">
+                    Hệ thống tạm khóa nộp hồ sơ mới. Hãy xem thêm vị trí đang mở cùng công ty hoặc ngành nghề bên dưới.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDetailOpen(false);
+                  onInspectCompany(job.companyId);
+                }}
+                className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-semibold rounded-xl hover:bg-red-50 whitespace-nowrap cursor-pointer"
+              >
+                Xem vị trí khác của công ty
+              </button>
+            </div>
           ) : (
             <form onSubmit={handleSubmitApplication} className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -1226,6 +1455,75 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
             </form>
           )}
         </div>
+
+        {/* Interlinks & Related Jobs for effortless navigation */}
+        <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileDetailOpen(false);
+                onInspectCompany(job.companyId);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-200 font-semibold hover:border-blue-500 cursor-pointer"
+            >
+              <Building2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              Hồ sơ {job.companyName}
+            </button>
+            {onOpenMapView && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDetailOpen(false);
+                  onOpenMapView();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-200 font-semibold hover:border-blue-500 cursor-pointer"
+              >
+                <MapIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                Bản đồ & Mức lương
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileDetailOpen(false);
+                onPracticeJobInterview(job);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090E1A] text-slate-700 dark:text-slate-200 font-semibold hover:border-blue-500 cursor-pointer"
+            >
+              <Video className="w-3.5 h-3.5 text-amber-500" />
+              Phỏng vấn thử AI
+            </button>
+          </div>
+          {(() => {
+            const related = activeJobs
+              .filter((r) => r.id !== job.id && (r.companyId === job.companyId || r.category === job.category))
+              .slice(0, 3);
+            if (!related.length) return null;
+            return (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Vị trí liên quan gợi ý
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {related.map((rel) => (
+                    <button
+                      key={rel.id}
+                      type="button"
+                      onClick={() => selectJobForReading(rel, inModal)}
+                      className="text-left p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090E1A] hover:border-blue-500 transition-colors cursor-pointer"
+                    >
+                      <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">{rel.title}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {rel.companyName} · {rel.salaryMin}–{rel.salaryMax} Tr
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
       </div>
     );
   };
@@ -1264,19 +1562,11 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   />
                 </div>
                 <div className="sm:col-span-4 relative flex items-center border-t border-slate-100 dark:border-slate-800 sm:border-t-0 sm:border-l sm:border-slate-200 dark:sm:border-slate-800">
-                  <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 absolute left-3 sm:left-3.5 pointer-events-none" />
-                  <select
+                  <LocationPicker
                     value={location}
-                    onChange={(e) => setLocation(e.target.value)}
-                    aria-label="Chọn khu vực"
-                    className="w-full pl-9 sm:pl-10 pr-3 py-2 sm:py-2.5 bg-transparent text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-none"
-                  >
-                    {VIETNAM_LOCATIONS.map((loc) => (
-                      <option key={loc} value={loc} className="bg-white dark:bg-[#0D1424] text-slate-900 dark:text-slate-100">
-                        {loc}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setLocation}
+                    availableLocations={VIETNAM_LOCATIONS}
+                  />
                 </div>
                 <div className="sm:col-span-2">
                   <button
@@ -1507,11 +1797,53 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               <span className="hidden sm:inline"> · Mạng lưới {companies.length} doanh nghiệp xác thực MST trên ViecAi.asia</span>
             </p>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2">
+              <button
+                type="button"
+                onClick={handleRequestGeolocation}
+                disabled={geoLoading}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  userCoords && radiusKm > 0
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white dark:bg-[#0D1424] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700 hover:border-emerald-500'
+                }`}
+              >
+                {geoLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Navigation className="w-3 h-3" />}
+                {userCoords && radiusKm > 0 ? `Quanh tôi (${radiusKm} km)` : 'Tìm quanh tôi'}
+              </button>
+              {userCoords && (
+                <>
+                  <select
+                    value={radiusKm}
+                    onChange={(e) => setRadiusKm(Number(e.target.value))}
+                    aria-label="Mở rộng bán kính tìm kiếm"
+                    className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-[#0D1424] text-slate-700 dark:text-slate-200 border border-emerald-300 dark:border-emerald-700 shrink-0"
+                  >
+                    <option value={5}>5 km</option>
+                    <option value={15}>15 km</option>
+                    <option value={30}>30 km</option>
+                    <option value={60}>60 km</option>
+                    <option value={150}>150 km</option>
+                    <option value={0}>Toàn quốc</option>
+                  </select>
+                  {radiusKm > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSaveGpsAlert}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Bell className="w-3 h-3" />
+                      Lưu cảnh báo GPS
+                    </button>
+                  )}
+                </>
+              )}
               {(
                 [
                   ['all', `Tất cả (${quickCounts.all})`],
+                  ['executive', `Quản lý / TGĐ (${quickCounts.executive})`],
                   ['verified', `Xác thực MST (${quickCounts.verified})`],
                   ['urgent', `Tuyển gấp (${quickCounts.urgent})`],
+                  ['expiring_soon', `Sắp hết hạn (${quickCounts.expiring_soon})`],
                   ['remote', `Remote (${quickCounts.remote})`],
                   ['junior', `Fresher / Junior (${quickCounts.junior})`],
                   ['high_salary', `Lương 40Tr+ (${quickCounts.high_salary})`],
@@ -1534,6 +1866,14 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </button>
                 ))}
             </div>
+            {gpsAlertSavedMsg && (
+              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 pt-1">
+                {gpsAlertSavedMsg}
+              </p>
+            )}
+            {geoError && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400 pt-1">{geoError}</p>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap">
@@ -1906,10 +2246,38 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                     {/* Clean Unboxed Metadata */}
                     <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                       <span>{job.location}</span>
+                      {userCoords && typeof job.lat === 'number' && typeof job.lng === 'number' && job.workMode !== 'remote' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            ~{calcDistanceKm(userCoords.lat, userCoords.lng, job.lat, job.lng).toFixed(1)} km
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>{WORK_MODE_LABELS[job.workMode]}</span>
                       <span aria-hidden="true">·</span>
                       <span>{job.level}</span>
+                      {(() => {
+                        const dl = getJobDeadlineInfo(job.deadline);
+                        return (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-medium ${
+                                dl.status === 'expired'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : dl.status === 'urgent'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              <Calendar className="w-3 h-3 shrink-0" />
+                              {dl.shortLabel}
+                            </span>
+                          </>
+                        );
+                      })()}
                       {REAL_JOB_SOURCES[job.id] && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1993,6 +2361,17 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   </button>
                 </div>
               )}
+              {hasMoreServerJobs && onLoadMoreServerJobs && (
+                <button
+                  type="button"
+                  onClick={onLoadMoreServerJobs}
+                  disabled={loadingMoreServerJobs}
+                  className="w-full py-2.5 px-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-bold hover:bg-emerald-100 cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+                >
+                  {loadingMoreServerJobs && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Tải thêm tin mới từ máy chủ
+                </button>
+              )}
             </div>
 
             {/* Right Sticky Full JD Reader (Desktop) */}
@@ -2065,6 +2444,26 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">
                         HR phản hồi {meta.responseRate}% (~{meta.avgHours}h)
                       </span>
+                      {(() => {
+                        const dl = getJobDeadlineInfo(job.deadline);
+                        return (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-medium ${
+                                dl.status === 'expired'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : dl.status === 'urgent'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              <Calendar className="w-3 h-3 shrink-0" />
+                              {dl.shortLabel}
+                            </span>
+                          </>
+                        );
+                      })()}
                       {REAL_JOB_SOURCES[job.id] && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -2154,6 +2553,19 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 </button>
               </div>
             )}
+            {hasMoreServerJobs && onLoadMoreServerJobs && (
+              <div className="md:col-span-2 flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={onLoadMoreServerJobs}
+                  disabled={loadingMoreServerJobs}
+                  className="px-6 py-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-bold hover:bg-emerald-100 cursor-pointer disabled:opacity-60 inline-flex items-center gap-2"
+                >
+                  {loadingMoreServerJobs && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Tải thêm tin mới từ máy chủ
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -2191,23 +2603,21 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               onClick={() => onInspectCompany(comp.id)}
               className="viecai-card group text-left bg-white dark:bg-[#0D1424] border border-slate-200/90 dark:border-slate-800 hover:border-blue-600/60 hover:-translate-y-0.5 rounded-xl sm:rounded-2xl overflow-hidden transition-all duration-200 cursor-pointer"
             >
-              <div className="relative aspect-[16/10] overflow-hidden bg-slate-100 dark:bg-slate-800">
-                <SafeImage
-                  src={comp.coverImage}
-                  alt={`Văn phòng ${comp.name}`}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/75 via-transparent to-transparent" />
+              <CompanyVisualCover
+                company={comp}
+                className="aspect-[16/10]"
+                showBrandOverlay
+              >
                 {comp.taxVerified && (
                   <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-[#090E1A]/85 text-amber-400 text-[9px] sm:text-[10px] font-bold tracking-wider border border-amber-400/30">
                     PRO
                   </span>
                 )}
-                <span className="absolute bottom-1.5 right-2 inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold font-mono tabular-nums text-white">
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold font-mono tabular-nums text-white drop-shadow-sm">
                   <Star className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-amber-400 text-amber-400" />
                   {comp.rating.toFixed(1)}
                 </span>
-              </div>
+              </CompanyVisualCover>
               <div className="p-2.5 sm:p-4 space-y-1 sm:space-y-1.5">
                 <div className="text-sm font-bold text-slate-950 dark:text-white group-hover:text-blue-700 dark:group-hover:text-blue-400 transition-colors truncate">
                   {comp.name}

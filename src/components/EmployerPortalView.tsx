@@ -62,6 +62,12 @@ import {
 } from '../services/aiService';
 import { SafeImage } from './SafeImage';
 import {
+  addDaysFormatted,
+  fromIsoDateInput,
+  getJobDeadlineInfo,
+  toIsoDateInput,
+} from '../utils/jobDeadline';
+import {
   buildGoogleCalendarUrl,
   downloadInterviewIcs,
   generateSmartInterviewSlots,
@@ -133,6 +139,7 @@ interface EmployerPortalViewProps {
     industry: string;
     location: string;
   }) => Promise<void>;
+  onExtendJobDeadline?: (job: Job, nextDeadline: string) => Promise<void>;
 }
 
 const APP_STATUS_LABELS: Record<ApplicationRecord['status'], string> = {
@@ -165,6 +172,7 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
   onScheduleInterview,
   onCreateVideoScreening,
   onSubmitTaxVerification,
+  onExtendJobDeadline,
 }) => {
   const [section, setSectionState] = useState<
     'applicants' | 'headhunt' | 'video-screen' | 'post' | 'billing'
@@ -801,6 +809,54 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Quick 3-Step Employer Matching Flow Interlinks */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+        {(
+          [
+            {
+              step: '1',
+              title: 'Đăng tin & Định vị JD',
+              desc: `${employerJobs.length}/${pkgSnapshot.maxJobSlots} vị trí đang quản lý`,
+              action: () => setSection('post'),
+              active: section === 'post',
+            },
+            {
+              step: '2',
+              title: 'AI Tìm ứng viên phù hợp',
+              desc: `${autoMatchedCandidates.length} hồ sơ khớp kỹ năng sẵn sàng`,
+              action: () => setSection('headhunt'),
+              active: section === 'headhunt',
+            },
+            {
+              step: '3',
+              title: 'Lọc ATS & Hẹn phỏng vấn',
+              desc: `${employerApplications.length} đơn đang xử lý`,
+              action: () => setSection('applicants'),
+              active: section === 'applicants',
+            },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.step}
+            type="button"
+            onClick={item.action}
+            className={`text-left px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer flex items-center gap-3 ${
+              item.active
+                ? 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-500/70'
+                : 'bg-white dark:bg-[#0D1424] border-slate-200/90 dark:border-slate-800 hover:border-blue-500/50'
+            }`}
+          >
+            <span className="w-6 h-6 rounded-lg bg-blue-700 dark:bg-blue-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
+              {item.step}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{item.title}</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{item.desc}</div>
+            </div>
+          </button>
+        ))}
       </div>
 
       {/* Employer Account Approval Gate & Package Quota Status Banner */}
@@ -1960,13 +2016,27 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Hạn nộp hồ sơ</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Ngày hết hiệu lực tuyển dụng</label>
                 <input
-                  type="text"
-                  value={deadline}
-                  onChange={(e) => setDeadline(e.target.value)}
+                  type="date"
+                  value={toIsoDateInput(deadline)}
+                  onChange={(e) => {
+                    if (e.target.value) setDeadline(fromIsoDateInput(e.target.value));
+                  }}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
                 />
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {[15, 30, 45, 60].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setDeadline(addDaysFormatted(d))}
+                      className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 rounded border border-slate-200 cursor-pointer"
+                    >
+                      +{d}d
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -2065,14 +2135,39 @@ export const EmployerPortalView: React.FC<EmployerPortalViewProps> = ({
                 <p className="text-xs text-slate-500">Bạn chưa đăng tin tuyển dụng nào.</p>
               ) : (
                 <div className="space-y-2.5">
-                  {employerJobs.map((j) => (
-                    <div key={j.id} className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
-                      <div className="text-xs font-bold text-slate-900">{j.title}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {j.location} · <span className="font-mono text-emerald-700">{j.salaryLabel}</span>
+                  {employerJobs.map((j) => {
+                    const dl = getJobDeadlineInfo(j.deadline);
+                    return (
+                      <div key={j.id} className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                        <div className="text-xs font-bold text-slate-900">{j.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {j.location} · <span className="font-mono text-emerald-700">{j.salaryLabel}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <div
+                            className={`text-[11px] font-medium ${
+                              dl.status === 'expired'
+                                ? 'text-red-600'
+                                : dl.status === 'urgent'
+                                  ? 'text-amber-600'
+                                  : 'text-slate-600'
+                            }`}
+                          >
+                            {dl.detailLabel}
+                          </div>
+                          {onExtendJobDeadline && (dl.status === 'expired' || dl.status === 'urgent') && (
+                            <button
+                              type="button"
+                              onClick={() => onExtendJobDeadline(j, addDaysFormatted(30))}
+                              className="px-2 py-0.5 text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                            >
+                              Gia hạn +30 ngày
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

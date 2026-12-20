@@ -10,13 +10,18 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
+  documentId,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -105,6 +110,7 @@ import { CareerChatbot } from './components/CareerChatbot';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SafeImage } from './components/SafeImage';
+import { CompanyVisualCover } from './components/CompanyVisual';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -127,6 +133,27 @@ export default function App() {
   >('applicants');
   const [jobFilterPreset, setJobFilterPreset] = useState<JobSearchFilterPreset | null>(null);
   const [interviewTargetJob, setInterviewTargetJob] = useState<Job | null>(null);
+  const [jobsCursor, setJobsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreJobs, setHasMoreJobs] = useState(false);
+  const [loadingMoreJobs, setLoadingMoreJobs] = useState(false);
+
+  // Support shareable deep-link URLs: /?job=<id> and /?company=<id>
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const jobParam = params.get('job');
+      const companyParam = params.get('company');
+      if (jobParam) {
+        setView('jobs');
+        setJobFilterPreset({ selectedJobId: jobParam });
+      } else if (companyParam) {
+        setSelectedCompanyId(companyParam);
+        setView('companies');
+      }
+    } catch {
+      // ignore invalid URLs
+    }
+  }, []);
 
   const activePersona: 'candidate' | 'employer' = view === 'employer' ? 'employer' : 'candidate';
 
@@ -211,8 +238,8 @@ export default function App() {
   const loadPublicCatalog = useCallback(async () => {
     try {
       const [jobsSnap, compsSnap, revSnap, vaultSnap] = await Promise.all([
-        getDocs(query(collection(db, 'jobs'), where('status', '==', 'active'), limit(250))),
-        getDocs(query(collection(db, 'companies'), where('verified', '==', true), limit(100))),
+        getDocs(query(collection(db, 'jobs'), where('status', '==', 'active'), orderBy(documentId()), limit(600))),
+        getDocs(query(collection(db, 'companies'), where('verified', '==', true), limit(200))),
         getDocs(query(collection(db, 'companyReviews'), where('rating', '>=', 1), limit(40))),
         getDocs(query(collection(db, 'interviewQuestions'), where('helpfulCount', '>=', 0), limit(40))).catch(() => null),
       ]);
@@ -221,6 +248,8 @@ export default function App() {
         id: d.id,
         ...(d.data() as Omit<Job, 'id'>),
       }));
+      setJobsCursor(jobsSnap.docs.length > 0 ? jobsSnap.docs[jobsSnap.docs.length - 1] : null);
+      setHasMoreJobs(jobsSnap.docs.length === 600);
       const dbComps: Company[] = compsSnap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<Company, 'id'>),
@@ -259,6 +288,58 @@ export default function App() {
       console.error('Public catalog load note:', err);
     }
   }, []);
+
+  const handleLoadMoreJobsFromServer = useCallback(async () => {
+    if (!jobsCursor || loadingMoreJobs) return;
+    setLoadingMoreJobs(true);
+    try {
+      const nextSnap = await getDocs(
+        query(
+          collection(db, 'jobs'),
+          where('status', '==', 'active'),
+          orderBy(documentId()),
+          startAfter(jobsCursor),
+          limit(200)
+        )
+      );
+      if (nextSnap.docs.length > 0) {
+        const extra: Job[] = nextSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Job, 'id'>),
+        }));
+        setJobs((prev) => {
+          const map = new Map<string, Job>();
+          prev.forEach((j) => map.set(j.id, j));
+          extra.forEach((j) => map.set(j.id, j));
+          return Array.from(map.values());
+        });
+        setJobsCursor(nextSnap.docs[nextSnap.docs.length - 1]);
+      }
+      setHasMoreJobs(nextSnap.docs.length === 200);
+    } catch (err) {
+      console.error('Load more jobs error:', err);
+    } finally {
+      setLoadingMoreJobs(false);
+    }
+  }, [jobsCursor, loadingMoreJobs]);
+
+  const handleExtendJobDeadline = useCallback(
+    async (job: Job, nextDeadline: string) => {
+      try {
+        await updateDoc(doc(db, 'jobs', job.id), {
+          deadline: nextDeadline,
+          updatedAt: serverTimestamp(),
+        });
+        setJobs((prev) =>
+          prev.map((j) => (j.id === job.id ? { ...j, deadline: nextDeadline } : j))
+        );
+        showToast('Đã gia hạn tin tuyển dụng', `${job.title} hiệu lực mới đến ${nextDeadline}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `jobs/${job.id}`);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     loadPublicCatalog();
@@ -499,8 +580,8 @@ export default function App() {
       const [uSnap, admSnap, jSnap, cSnap, appSnap, paySnap, anSnap] = await Promise.all([
         getDocs(query(collection(db, 'users'), limit(100))),
         getDocs(query(collection(db, 'admins'), limit(50))),
-        getDocs(query(collection(db, 'jobs'), limit(250))),
-        getDocs(query(collection(db, 'companies'), limit(100))),
+        getDocs(query(collection(db, 'jobs'), limit(600))),
+        getDocs(query(collection(db, 'companies'), limit(200))),
         getDocs(query(collection(db, 'applications'), limit(100))),
         getDocs(query(collection(db, 'payments'), limit(100))),
         getDocs(query(collection(db, 'siteAnalytics'), limit(30))),
@@ -1209,9 +1290,9 @@ export default function App() {
           },
         });
       }
-      for (let i = 0; i < ops.length; i += 350) {
+      for (let i = 0; i < ops.length; i += 300) {
         const batch = writeBatch(db);
-        for (const op of ops.slice(i, i + 350)) {
+        for (const op of ops.slice(i, i + 300)) {
           batch.set(op.ref, op.data);
         }
         await batch.commit();
@@ -1833,13 +1914,11 @@ export default function App() {
                                     }}
                                     className="w-full text-left flex items-center gap-3.5 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-blue-600/60 dark:hover:border-blue-500/70 hover:bg-blue-50/40 dark:hover:bg-blue-950/25 transition-all cursor-pointer group"
                                   >
-                                    <div className="w-16 h-12 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
-                                      <SafeImage
-                                        src={comp.coverImage}
-                                        alt={comp.name}
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                                      />
-                                    </div>
+                                    <CompanyVisualCover
+                                      company={comp}
+                                      className="w-16 h-12 rounded-lg shrink-0"
+                                      showBrandOverlay={false}
+                                    />
                                     <div className="min-w-0 flex-1">
                                       <div className="flex items-center justify-between gap-2">
                                         <span className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-blue-700 dark:group-hover:text-blue-400 truncate">
@@ -2514,8 +2593,15 @@ export default function App() {
               setToolsSubTab('kanban');
               setView('tools');
             }}
+            onOpenMapView={() => {
+              setEcosystemSubTab('map');
+              setView('ecosystem');
+            }}
             onToggleAutoMatch={handleToggleCandidateAutoMatch}
             onSaveAssessment={handleSaveAssessment}
+            hasMoreServerJobs={hasMoreJobs}
+            loadingMoreServerJobs={loadingMoreJobs}
+            onLoadMoreServerJobs={handleLoadMoreJobsFromServer}
           />
         )}
 
@@ -2531,6 +2617,10 @@ export default function App() {
             onRequireAuth={() => setModalMode('auth')}
             onStartChat={handleStartChat}
             onGoToJobs={() => setView('jobs')}
+            onOpenJobDetail={(job) => {
+              setJobFilterPreset({ selectedJobId: job.id });
+              setView('jobs');
+            }}
             onSubmitReview={handleSubmitReview}
             onSubmitInterviewVault={handleSubmitInterviewVault}
             onSubmitReferral={handleSubmitReferral}
@@ -2632,6 +2722,7 @@ export default function App() {
             onScheduleInterview={handleScheduleInterview}
             onCreateVideoScreening={handleCreateVideoScreening}
             onSubmitTaxVerification={handleSubmitTaxVerification}
+            onExtendJobDeadline={handleExtendJobDeadline}
           />
         )}
 

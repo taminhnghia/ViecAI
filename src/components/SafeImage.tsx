@@ -6,6 +6,7 @@ interface SafeImageProps {
   alt: string;
   className?: string;
   fallbackTitle?: string;
+  style?: React.CSSProperties;
 }
 
 export const SafeImage: React.FC<SafeImageProps> = ({
@@ -13,6 +14,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   alt,
   className = '',
   fallbackTitle,
+  style,
 }) => {
   const [failed, setFailed] = useState(false);
 
@@ -38,6 +40,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}
+      style={style}
     />
   );
 };

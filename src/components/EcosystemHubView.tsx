@@ -50,6 +50,7 @@ interface EcosystemHubViewProps {
   onRequireAuth: () => void;
   onStartChat: (job: Job) => Promise<void>;
   onGoToJobs: () => void;
+  onOpenJobDetail?: (job: Job) => void;
   onSubmitReview: (payload: Omit<CompanyReview, 'id' | 'authorId' | 'createdAt'>) => Promise<void>;
   onSubmitInterviewVault: (
     payload: Omit<InterviewVaultEntry, 'id' | 'authorId' | 'createdAt'>
@@ -84,6 +85,7 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
   onRequireAuth,
   onStartChat,
   onGoToJobs,
+  onOpenJobDetail,
   onSubmitReview,
   onSubmitInterviewVault,
   onSubmitReferral,
@@ -522,10 +524,10 @@ export const EcosystemHubView: React.FC<EcosystemHubViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={onGoToJobs}
+                      onClick={() => (onOpenJobDetail ? onOpenJobDetail(selectedJob) : onGoToJobs())}
                       className="flex-1 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg cursor-pointer"
                     >
-                      Ứng tuyển ngay
+                      Xem JD & Ứng tuyển
                     </button>
                   </div>
                 </div>

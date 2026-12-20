@@ -9,22 +9,31 @@ import {
 import {
   REAL_EXTERNAL_COMPANIES,
   REAL_EXTERNAL_JOBS,
-  REAL_JOB_SOURCES,
+  REAL_JOB_SOURCES as BASE_REAL_JOB_SOURCES,
 } from './realExternalJobs';
 import {
   MORE_REAL_COMPANIES,
   MORE_REAL_JOBS,
 } from './moreRealJobsAndCompanies';
+import {
+  EXECUTIVE_COMPANIES,
+  EXECUTIVE_JOBS,
+  EXECUTIVE_JOB_OFFICIAL_URLS,
+} from './executiveJobsAndCompanies';
+import {
+  BATCH3_COMPANIES,
+  BATCH3_JOBS,
+  BATCH3_OFFICIAL_URLS,
+} from './nationwideJobsBatch3';
+import { OFFICE_PHOTOS, applyUniqueCompanyVisuals } from '../utils/companyVisuals';
 
-export { REAL_JOB_SOURCES };
-
-export const GENERATED_IMAGES = {
-  hero: '/src/assets/images/hero_vietnam_career_1797479738977.jpg',
-  techCampus: '/src/assets/images/office_tech_campus_1797479738896.jpg',
-  digitalStudio: '/src/assets/images/office_digital_studio_1797479740100.jpg',
-  fintechHq: '/src/assets/images/office_fintech_hq_1797479739087.jpg',
-  commerceHub: '/src/assets/images/office_commerce_hub_1797479740870.jpg',
+export const REAL_JOB_SOURCES: Record<string, { source: string; url: string }> = {
+  ...BASE_REAL_JOB_SOURCES,
+  ...EXECUTIVE_JOB_OFFICIAL_URLS,
+  ...BATCH3_OFFICIAL_URLS,
 };
+
+export const GENERATED_IMAGES = OFFICE_PHOTOS;
 
 export const BRAND_IMAGES = {
   appIcon: '/src/assets/images/viecai_app_icon_1797482559778.jpg',
@@ -54,6 +63,26 @@ export const VIETNAM_LOCATIONS = [
   'TP. Hồ Chí Minh',
   'Hà Nội',
   'Đà Nẵng',
+  'Hải Phòng',
+  'Bình Dương',
+  'Đồng Nai',
+  'Bắc Ninh',
+  'Cần Thơ',
+  'Quảng Ninh',
+  'Bà Rịa - Vũng Tàu',
+  'Thái Nguyên',
+  'Thanh Hóa',
+  'Nghệ An',
+  'Khánh Hòa',
+  'Bình Định',
+  'Hưng Yên',
+  'Hải Dương',
+  'Quảng Ngãi',
+  'Long An',
+  'Vĩnh Phúc',
+  'Bắc Giang',
+  'Hà Nam',
+  'Quảng Nam',
   'Remote toàn quốc',
 ];
 
@@ -63,7 +92,11 @@ export const JOB_LEVELS = [
   'Junior',
   'Middle',
   'Senior',
+  'Trưởng nhóm / Lead',
   'Lead / Manager',
+  'Trưởng phòng / Head',
+  'Giám đốc / Director',
+  'C-Level / Tổng Giám đốc',
 ];
 
 export const CITY_ORIGINS: Record<
@@ -248,6 +281,8 @@ const BASE_SEED_COMPANIES: Company[] = [
   },
   ...REAL_EXTERNAL_COMPANIES,
   ...MORE_REAL_COMPANIES,
+  ...EXECUTIVE_COMPANIES,
+  ...BATCH3_COMPANIES,
 ];
 
 export const SEED_JOBS: Job[] = [
@@ -587,6 +622,8 @@ export const SEED_JOBS: Job[] = [
   },
   ...REAL_EXTERNAL_JOBS,
   ...MORE_REAL_JOBS,
+  ...EXECUTIVE_JOBS,
+  ...BATCH3_JOBS,
 ];
 
 const ACTIVE_JOB_COUNT_BY_COMPANY = SEED_JOBS.reduce<Record<string, number>>((acc, job) => {
@@ -596,10 +633,12 @@ const ACTIVE_JOB_COUNT_BY_COMPANY = SEED_JOBS.reduce<Record<string, number>>((ac
   return acc;
 }, {});
 
-export const SEED_COMPANIES: Company[] = BASE_SEED_COMPANIES.map((company) => ({
-  ...company,
-  openJobsCount: ACTIVE_JOB_COUNT_BY_COMPANY[company.id] || 0,
-}));
+export const SEED_COMPANIES: Company[] = applyUniqueCompanyVisuals(
+  BASE_SEED_COMPANIES.map((company) => ({
+    ...company,
+    openJobsCount: ACTIVE_JOB_COUNT_BY_COMPANY[company.id] || 0,
+  }))
+);
 
 export const TALENT_POOL_PROFILES: TalentProfile[] = [
   {
