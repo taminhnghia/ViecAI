@@ -1530,35 +1530,35 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-7 lg:space-y-9">
-      {/* Executive Midnight Obsidian Hero Section */}
-      <section className="viecai-hero-surface relative rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-800/90 shadow-xl sm:shadow-2xl shadow-slate-950/15">
+      {/* Executive Midnight Obsidian Hero Section (Compact) */}
+      <section className="viecai-hero-surface relative rounded-2xl overflow-hidden border border-slate-800/90 shadow-lg shadow-slate-950/15">
         <div className="viecai-hero-grid absolute inset-0 pointer-events-none" />
-        <div className="viecai-hero-inner relative grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6 lg:gap-8 p-3.5 sm:p-7 lg:p-10 items-stretch">
-          <div className="lg:col-span-7 flex flex-col justify-between space-y-3 sm:space-y-6">
-            <div className="space-y-1.5 sm:space-y-4">
-              <p className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold tracking-wide text-amber-400">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+        <div className="viecai-hero-inner relative grid grid-cols-1 lg:grid-cols-12 gap-3 lg:gap-5 p-3.5 sm:p-5 lg:px-7 lg:py-5 items-center">
+          <div className="lg:col-span-8 flex flex-col justify-center space-y-2.5 sm:space-y-3 min-w-0">
+            <div className="space-y-1">
+              <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-amber-400">
+                <Sparkles className="w-3 h-3 shrink-0" />
                 <span className="truncate">Minh bạch lương Net · Chống tin ảo · CV chuẩn ATS</span>
               </p>
-              <h1 className="viecai-hero-title text-xl sm:text-3xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.16] sm:leading-[1.12] [text-wrap:balance]">
-                Tìm việc chất lượng cao, minh bạch tốc độ phản hồi HR bằng AI
+              <h1 className="viecai-hero-title text-lg sm:text-2xl lg:text-[28px] font-extrabold tracking-tight text-white leading-[1.18] [text-wrap:balance]">
+                Tìm việc chất lượng cao, minh bạch phản hồi HR bằng AI
               </h1>
-              <p className="viecai-hero-desc hidden sm:block text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-                Đọc chi tiết JD ngay trên màn hình chia đôi không cần mở chục tab, xem trước lương Net thực nhận, so sánh 2–3 việc làm cạnh nhau và khám phá Top Công ty Pro xác thực MST.
+              <p className="viecai-hero-desc hidden sm:block text-xs sm:text-[13px] text-slate-300 leading-snug max-w-2xl">
+                Đọc JD chia đôi màn hình, xem trước lương Net, so sánh việc làm và khám phá Công ty Pro xác thực MST.
               </p>
             </div>
 
-            {/* Flagship Elevated Search Console */}
-            <div className="space-y-2 sm:space-y-3.5 pt-0.5 sm:pt-1">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 sm:gap-2 p-1.5 sm:p-2 bg-white dark:bg-[#0D1424] border border-white/15 dark:border-slate-700 rounded-xl sm:rounded-2xl shadow-xl shadow-black/25">
+            {/* Compact Elevated Search Console */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 p-1 sm:p-1.5 bg-white dark:bg-[#0D1424] border border-white/15 dark:border-slate-700 rounded-xl shadow-lg shadow-black/25">
                 <div className="sm:col-span-6 relative flex items-center">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 sm:left-3.5 pointer-events-none" />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
                   <input
                     type="text"
                     value={keyword}
                     onChange={(e) => setKeyword(e.target.value)}
                     placeholder="Vị trí, kỹ năng (React, AI, Sales)..."
-                    className="w-full pl-9 sm:pl-10 pr-3 py-2 sm:py-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                    className="w-full pl-9 pr-3 py-1.5 sm:py-2 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
                 <div className="sm:col-span-4 relative flex items-center border-t border-slate-100 dark:border-slate-800 sm:border-t-0 sm:border-l sm:border-slate-200 dark:sm:border-slate-800">
@@ -1575,32 +1575,32 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       const el = document.getElementById('job-feed');
                       el?.scrollIntoView({ behavior: 'smooth' });
                     }}
-                    className="w-full h-full px-4 py-2 sm:py-2.5 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-bold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                    className="w-full h-full px-3.5 py-1.5 sm:py-2 bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-sm"
                   >
                     Tìm việc
                   </button>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
                   <button
                     type="button"
                     onClick={handleRunAIRecommendations}
                     disabled={loadingRecs}
-                    className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] sm:text-xs font-bold rounded-lg sm:rounded-xl disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] sm:text-xs font-bold rounded-lg disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                   >
                     {loadingRecs ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    {loadingRecs ? 'AI đang xếp hạng...' : 'AI gợi ý khớp CV'}
+                    {loadingRecs ? 'Đang xếp hạng...' : 'AI gợi ý khớp CV'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setSwipeOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-[11px] sm:text-xs font-bold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-[11px] sm:text-xs font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                   >
                     <Flame className="w-3.5 h-3.5 text-amber-300" />
                     Lướt việc 1 chạm
@@ -1608,7 +1608,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenCommandPalette}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-[11px] sm:text-xs font-semibold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-[11px] sm:text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Command className="w-3.5 h-3.5 text-blue-400" />
                     Tìm nhanh
@@ -1616,7 +1616,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   <button
                     type="button"
                     onClick={onGoToCVBuilder}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-[11px] sm:text-xs font-semibold rounded-lg sm:rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-[11px] sm:text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5 text-amber-400" />
                     Tạo CV ATS
@@ -1625,33 +1625,33 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 <button
                   type="button"
                   onClick={userProfile ? onOpenAlerts : onRequireAuth}
-                  className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="hidden sm:inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-slate-300 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Bell className="w-3.5 h-3.5" />
                   Cảnh báo việc mới
                 </button>
               </div>
               {recError && (
-                <p className="text-xs text-red-200 bg-red-950/60 border border-red-700/60 rounded-xl px-3 py-2">
+                <p className="text-[11px] text-red-200 bg-red-950/60 border border-red-700/60 rounded-lg px-2.5 py-1.5">
                   {recError}
                 </p>
               )}
             </div>
           </div>
 
-          {/* Hero Visual Anchor (Desktop & Tablet so mobile lands straight on search + jobs) */}
-          <div className="hidden md:block lg:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 min-h-[220px] lg:min-h-0">
+          {/* Compact Hero Visual Anchor */}
+          <div className="hidden md:block lg:col-span-4 relative rounded-xl overflow-hidden border border-white/10 h-[156px] lg:h-[168px]">
             <SafeImage
               src={GENERATED_IMAGES.hero}
               alt="Không gian làm việc công nghệ hiện đại tại TP. Hồ Chí Minh"
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/90 via-[#090E1A]/25 to-transparent flex flex-col justify-end p-6">
-              <p className="text-xs font-semibold text-amber-400 mb-1">
-                Chuẩn minh bạch mới cho thị trường việc làm Việt Nam
+            <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/90 via-[#090E1A]/25 to-transparent flex flex-col justify-end p-3.5">
+              <p className="text-[11px] font-semibold text-amber-400 mb-0.5">
+                Chuẩn minh bạch mới
               </p>
-              <p className="text-sm sm:text-base font-semibold text-white leading-snug">
-                100% doanh nghiệp Pro hiển thị tỷ lệ phản hồi HR, lương Net ước tính và xác thực mã số thuế.
+              <p className="text-xs font-semibold text-white leading-snug line-clamp-2">
+                100% doanh nghiệp Pro công khai phản hồi HR, lương Net và MST xác thực.
               </p>
             </div>
           </div>
