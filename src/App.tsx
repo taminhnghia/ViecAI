@@ -111,6 +111,9 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SafeImage } from './components/SafeImage';
 import { CompanyVisualCover } from './components/CompanyVisual';
+import { V32HubTab, V32PlatformHubModal } from './components/V32PlatformHubModal';
+import { createPayOSOrder } from './services/aiService';
+import { applyJobSeoMetadata } from './utils/seo';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -189,6 +192,7 @@ export default function App() {
 
   // Modals & Menus
   const [modalMode, setModalMode] = useState<'auth' | 'onboarding' | 'alerts' | null>(null);
+  const [v32HubTab, setV32HubTab] = useState<V32HubTab | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [companyMenuOpen, setCompanyMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -208,6 +212,17 @@ export default function App() {
   const [candidateApplications, setCandidateApplications] = useState<ApplicationRecord[]>([]);
   const [employerApplications, setEmployerApplications] = useState<ApplicationRecord[]>([]);
   const [employerJobs, setEmployerJobs] = useState<Job[]>([]);
+
+  // Dynamic Google JobPosting JSON-LD & OpenGraph metadata for shareable job deep-links
+  useEffect(() => {
+    const targetId = jobFilterPreset?.selectedJobId;
+    if (view === 'jobs' && targetId) {
+      const found = jobs.find((j) => j.id === targetId) || null;
+      applyJobSeoMetadata(found);
+      return;
+    }
+    applyJobSeoMetadata(null);
+  }, [view, jobFilterPreset?.selectedJobId, jobs]);
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
@@ -972,18 +987,22 @@ export default function App() {
     if (!firebaseUser || !userProfile) {
       throw new Error('Cần đăng nhập để thanh toán.');
     }
+    // P0: Orders are created server-side via PayOS API and start strictly as 'pending'.
+    // Client never self-activates paid plans or writes status: 'paid' directly to Firestore.
+    const apiOrderRes = await createPayOSOrder({ packageId: payload.packageId });
+    const serverOrder = apiOrderRes.order;
     const payId = makeSafeId('pay');
-    const transactionRef = `VAI-${Date.now().toString().slice(-8)}`;
+    const transactionRef = `PAYOS-${serverOrder.orderCode}`;
     const record: PaymentRecord = {
       id: payId,
       userId: firebaseUser.uid,
       userName: userProfile.displayName.slice(0, 120),
       companyName: (userProfile.companyName || userProfile.displayName).slice(0, 150),
-      packageId: payload.packageId,
-      packageName: payload.packageName,
-      amountVnd: payload.amountVnd,
+      packageId: serverOrder.packageId,
+      packageName: serverOrder.packageName,
+      amountVnd: serverOrder.amountVnd,
       method: payload.method,
-      status: 'paid',
+      status: 'pending',
       transactionRef,
     };
     try {
@@ -995,44 +1014,45 @@ export default function App() {
         packageName: record.packageName,
         amountVnd: record.amountVnd,
         method: record.method,
-        status: record.status,
+        status: 'pending',
         transactionRef: record.transactionRef,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      const pkgSpec = getPackageSpecById(payload.packageId);
-      const nowMs = Date.now();
-      const packagePatch = {
-        plan: pkgSpec.planTier,
-        packageId: pkgSpec.id,
-        packageName: pkgSpec.name,
-        maxJobSlots: pkgSpec.maxJobSlots,
-        packageStartsAtMs: nowMs,
-        packageExpiresAtMs: nowMs + pkgSpec.durationDays * DAY_MS,
-        graceExtensionsUsed: 0,
-        expiryNotified: false,
-      };
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        ...packagePatch,
-        updatedAt: serverTimestamp(),
-      });
-      setUserProfile((prev) => (prev ? { ...prev, ...packagePatch } : prev));
       setUserPayments((prev) => [record, ...prev]);
       await pushNotification({
         userId: firebaseUser.uid,
-        title: `Kích hoạt ${record.packageName} (${pkgSpec.maxJobSlots} vị trí · ${pkgSpec.durationDays} ngày)`,
-        message: `Mã giao dịch ${transactionRef} · ${record.amountVnd.toLocaleString('vi-VN')} ₫ qua ${record.method.toUpperCase()}.`,
+        title: `Đã tạo đơn chờ thanh toán: ${record.packageName}`,
+        message: `Mã đơn ${transactionRef} · ${record.amountVnd.toLocaleString('vi-VN')} ₫. Gói sẽ tự động kích hoạt sau khi xác minh webhook PayOS hoặc Admin đối soát.`,
         type: 'payment',
         linkTab: 'employer',
       });
       showToast(
-        'Kích hoạt gói tuyển dụng thành công',
-        `${pkgSpec.name} · ${pkgSpec.maxJobSlots} vị trí / ${pkgSpec.durationDays} ngày · Mã GD: ${transactionRef}`
+        'Đã tạo đơn chờ thanh toán (Pending)',
+        apiOrderRes.notice || `Mã đơn ${transactionRef} · Vui lòng hoàn tất qua cổng PayOS.`
       );
+      if (serverOrder.checkoutUrl) {
+        setV32HubTab('billing');
+      }
       return record;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `payments/${payId}`);
     }
+  };
+
+  const handleRequestAccountDeletion = async (reason: string) => {
+    if (!firebaseUser || !userProfile) {
+      throw new Error('Cần đăng nhập để gửi yêu cầu xóa tài khoản.');
+    }
+    const reqId = makeSafeId('delreq');
+    await setDoc(doc(db, 'accountDeletionRequests', reqId), {
+      userId: firebaseUser.uid,
+      email: userProfile.email.slice(0, 200),
+      reason: reason.slice(0, 500),
+      status: 'requested',
+      createdAt: serverTimestamp(),
+    });
+    showToast('Đã ghi nhận yêu cầu', 'Yêu cầu xóa dữ liệu cá nhân đã được chuyển tới bộ phận quản trị.');
   };
 
   // ==================== PHASE 2 NEW FIRESTORE ACTIONS ====================
@@ -2141,6 +2161,17 @@ export default function App() {
                     <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-500 dark:text-slate-400 shrink-0" />
                     <span className="truncate">Hồ sơ & Bot Zalo/Telegram</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setV32HubTab(isAdmin ? 'ops' : 'rbac');
+                      setAccountMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg text-blue-800 dark:text-blue-300 hover:bg-blue-50/80 dark:hover:bg-blue-950/40 text-left cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="truncate">Trung tâm V3.2 · RBAC & PayOS</span>
+                  </button>
                 </div>
 
                 {/* Live Notifications List */}
@@ -2878,6 +2909,21 @@ export default function App() {
           authError={authError}
         />
       )}
+
+      {/* V3.2 RBAC, PayOS Billing, Ecosystem Consent & Admin Monitoring Hub */}
+      <V32PlatformHubModal
+        open={v32HubTab !== null}
+        initialTab={v32HubTab || 'rbac'}
+        profile={userProfile}
+        isAdmin={isAdmin}
+        onClose={() => setV32HubTab(null)}
+        onRequireAuth={() => {
+          setV32HubTab(null);
+          setModalMode('auth');
+        }}
+        onUpdateProfile={handleSaveProfile}
+        onRequestAccountDeletion={handleRequestAccountDeletion}
+      />
     </div>
   );
 }

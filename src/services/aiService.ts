@@ -1,4 +1,5 @@
 import { AIJobRecommendation, CVDocument, Job, TalentProfile } from '../types';
+import { auth } from '../firebase';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
@@ -7,13 +8,21 @@ function resolveApiUrl(url: string): string {
   return `${API_BASE_URL}${url.startsWith('/') ? url : `/${url}`}`;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const endpoint = resolveApiUrl(url);
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+async function buildAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const user = auth.currentUser;
+    if (user) {
+      const token = await user.getIdToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Public routes continue without token; protected routes return 401 server-side
+  }
+  return headers;
+}
+
+async function parseApiResponse<T>(url: string, res: Response): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   const isJson = contentType.includes('application/json');
   const data = isJson ? await res.json().catch(() => ({})) : {};
@@ -31,6 +40,24 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
     throw new Error(data.error || `Yêu cầu AI thất bại (HTTP ${res.status})`);
   }
   return data as T;
+}
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const endpoint = resolveApiUrl(url);
+  const headers = await buildAuthHeaders();
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+  return parseApiResponse<T>(url, res);
+}
+
+async function getJson<T>(url: string): Promise<T> {
+  const endpoint = resolveApiUrl(url);
+  const headers = await buildAuthHeaders();
+  const res = await fetch(endpoint, { method: 'GET', headers });
+  return parseApiResponse<T>(url, res);
 }
 
 export interface MatchAnalysisResult {
@@ -446,6 +473,85 @@ export async function sendBotAlertNotification(payload: {
   message: string;
 }): Promise<BotAlertDispatchResult> {
   return postJson<BotAlertDispatchResult>('/api/alerts/send-bot', payload);
+}
+
+// ==================== V3.2 PAYOS, QUOTA, MONITORING & AUDIT APIs ====================
+export interface PayOSOrderDTO {
+  orderCode: number;
+  userId: string;
+  packageId: string;
+  packageName: string;
+  amountVnd: number;
+  voucherCode?: string;
+  status: 'pending' | 'paid' | 'cancelled';
+  checkoutUrl?: string;
+  qrCode?: string;
+  mode: 'live_payos' | 'payos_unconfigured';
+  createdAt: string;
+  paidAt?: string;
+}
+
+export async function createPayOSOrder(payload: {
+  packageId: string;
+  voucherCode?: string;
+}): Promise<{ order: PayOSOrderDTO; notice?: string }> {
+  return postJson<{ order: PayOSOrderDTO; notice?: string }>('/api/payments/payos/create-order', payload);
+}
+
+export async function getPayOSOrderStatus(orderCode: number): Promise<{ order: PayOSOrderDTO }> {
+  return getJson<{ order: PayOSOrderDTO }>(`/api/payments/payos/status/${encodeURIComponent(String(orderCode))}`);
+}
+
+export interface MyAiUsageResult {
+  uid: string;
+  isAdmin: boolean;
+  usedToday: number;
+  dailyLimit: number;
+  usedMonth: number;
+  resetDate: string;
+}
+
+export async function getMyAiUsage(): Promise<MyAiUsageResult> {
+  return getJson<MyAiUsageResult>('/api/usage/me');
+}
+
+export interface AdminMonitoringResult {
+  version: string;
+  env: string;
+  counters: {
+    aiRequestsTotal: number;
+    aiErrorsTotal: number;
+    rateLimitedTotal: number;
+    quotaBlockedTotal: number;
+    payosOrdersCreated: number;
+    payosWebhooksVerified: number;
+    payosWebhooksRejected: number;
+    payosWebhooksDuplicate: number;
+    estimatedAiCostUsd: number;
+  };
+  activeOrdersCount: number;
+  processedWebhooksCount: number;
+  auditLogCount: number;
+  memoryRssMb: number;
+  uptimeSec: number;
+}
+
+export async function getAdminMonitoring(): Promise<AdminMonitoringResult> {
+  return getJson<AdminMonitoringResult>('/api/admin/monitoring');
+}
+
+export interface AuditLogEntryDTO {
+  id: string;
+  ts: string;
+  actor: string;
+  action: string;
+  target: string;
+  status: 'ok' | 'denied' | 'error';
+  detail?: string;
+}
+
+export async function getAdminAuditLogs(limit = 50): Promise<{ total: number; logs: AuditLogEntryDTO[] }> {
+  return getJson<{ total: number; logs: AuditLogEntryDTO[] }>(`/api/admin/audit-logs?limit=${limit}`);
 }
 
 

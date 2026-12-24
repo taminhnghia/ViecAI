@@ -66,7 +66,8 @@ service cloud.firestore {
           'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories', 'plan',
           'employerApprovalStatus', 'approvalRequestedAtMs', 'packageId', 'packageName',
           'maxJobSlots', 'packageStartsAtMs', 'packageExpiresAtMs', 'graceExtensionsUsed',
-          'expiryNotified', 'autoMatchEnabled', 'createdAt', 'updatedAt'
+          'expiryNotified', 'autoMatchEnabled', 'subRole', 'profileVisibility', 'ecosystemConsents',
+          'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
@@ -75,6 +76,14 @@ service cloud.firestore {
         (!('photoURL' in data) || isStr(data.photoURL, 0, 500)) &&
         (!('phone' in data) || isStr(data.phone, 0, 30)) &&
         data.role in ['candidate', 'employer', 'admin'] &&
+        (!('subRole' in data) || data.subRole in [
+          'guest', 'job_seeker', 'student', 'freelancer', 'executive',
+          'recruiter', 'employer', 'hr_manager', 'recruitment_agency',
+          'training_partner', 'university_partner',
+          'moderator', 'administrator', 'super_administrator'
+        ]) &&
+        (!('profileVisibility' in data) || data.profileVisibility in ['public', 'employers_only', 'private']) &&
+        (!('ecosystemConsents' in data) || (data.ecosystemConsents is map && data.ecosystemConsents.size() <= 12)) &&
         (!('headline' in data) || isStr(data.headline, 0, 180)) &&
         (!('location' in data) || isStr(data.location, 0, 100)) &&
         (!('experienceYears' in data) || (data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60)) &&
@@ -492,25 +501,15 @@ service cloud.firestore {
           (
             isOwner(userId) &&
             incoming().role == existing().role &&
-            (
-              // Action A: Owner profile, preferences, auto-match & 1-click approval request
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'displayName', 'photoURL', 'phone', 'headline', 'location', 'experienceYears',
-                'skills', 'desiredSalary', 'companyName', 'onboardingCompleted',
-                'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories',
-                'autoMatchEnabled', 'approvalRequestedAtMs', 'updatedAt'
-              ]) ||
-              // Action B: Employer activates paid package after checkout (cannot self-approve or alter grace)
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'plan', 'packageId', 'packageName', 'maxJobSlots',
-                  'packageStartsAtMs', 'packageExpiresAtMs', 'graceExtensionsUsed',
-                  'expiryNotified', 'updatedAt'
-                ]) &&
-                incoming().graceExtensionsUsed == 0 &&
-                incoming().maxJobSlots <= 50
-              )
-            )
+            // P0: Prevent client-side privilege escalation of subRole to admin roles or self-upgrading paid plans
+            (!('subRole' in incoming()) || !(incoming().subRole in ['moderator', 'administrator', 'super_administrator'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'phone', 'headline', 'location', 'experienceYears',
+              'skills', 'desiredSalary', 'companyName', 'onboardingCompleted',
+              'emailAlertsEnabled', 'pushAlertsEnabled', 'alertCategories',
+              'autoMatchEnabled', 'approvalRequestedAtMs', 'subRole',
+              'profileVisibility', 'ecosystemConsents', 'updatedAt'
+            ])
           )
         );
       allow delete: if isValidId(userId) && isAdmin();
@@ -790,11 +789,12 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      // P0: Clients may only initiate pending payment orders; paid/refunded transitions require Admin/verified webhook backend
       allow create: if isVerified() &&
         isValidId(paymentId) &&
         isValidPayment(incoming()) &&
         incoming().userId == request.auth.uid &&
-        incoming().status in ['paid', 'pending'] &&
+        incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerified() &&
@@ -942,6 +942,48 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(entryId) && (isAdmin() || (isVerified() && existing().authorId == request.auth.uid));
+    }
+
+    // 18. AUDIT LOGS (Immutable Admin-Only Compliance Trail)
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId);
+      allow update, delete: if false;
+    }
+
+    // 19. JOB REPORTS (Suspicious Job Moderation Queue)
+    match /jobReports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(reportId) &&
+        incoming().keys().hasAll(['jobId', 'jobTitle', 'reporterId', 'reason', 'status', 'createdAt']) &&
+        incoming().keys().hasOnly(['jobId', 'jobTitle', 'reporterId', 'reason', 'details', 'status', 'createdAt']) &&
+        isValidId(incoming().jobId) &&
+        isStr(incoming().jobTitle, 2, 180) &&
+        incoming().reporterId == request.auth.uid &&
+        isStr(incoming().reason, 3, 120) &&
+        (!('details' in incoming()) || isStr(incoming().details, 0, 1000)) &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(reportId);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // 20. ACCOUNT DELETION REQUESTS (PDPA/Privacy Control)
+    match /accountDeletionRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(requestId) &&
+        incoming().keys().hasAll(['userId', 'email', 'status', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'reason', 'status', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        isStr(incoming().email, 3, 200) &&
+        (!('reason' in incoming()) || isStr(incoming().reason, 0, 500)) &&
+        incoming().status == 'requested' &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId);
+      allow delete: if isAdmin() && isValidId(requestId);
     }
   }
 }

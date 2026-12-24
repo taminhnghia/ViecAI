@@ -1,3 +1,4 @@
-export const APP_VERSION = 'v3.1.0';
-export const APP_BUILD_DATE = '19/12/2026';
-export const APP_RELEASE_LABEL = 'Bộ lọc KCN thông minh · Deep-link chia sẻ · Tự khóa tin hết hạn & Cảnh báo GPS · Phân trang Firestore';
+export const APP_VERSION = 'v3.2.0';
+export const APP_BUILD_DATE = '23/12/2026';
+export const APP_RELEASE_LABEL =
+  'Bảo mật API & Firebase ID Token · RBAC 14 vai trò · Rate Limit & AI Quota · PayOS Webhook · SEO JobPosting · Audit Logs & CI/CD';

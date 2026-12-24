@@ -41,6 +41,9 @@ export interface UserProfile {
   graceExtensionsUsed?: number;
   expiryNotified?: boolean;
   autoMatchEnabled?: boolean;
+  subRole?: string;
+  profileVisibility?: 'public' | 'employers_only' | 'private';
+  ecosystemConsents?: Record<string, boolean>;
   createdAt?: any;
   updatedAt?: any;
 }

@@ -1,7 +1,9 @@
 import express from 'express';
+import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 
 const app = express();
+app.set('trust proxy', 1);
 
 app.use(express.json({ limit: '12mb' }));
 
@@ -27,6 +29,299 @@ app.use('/api', (req, res, next) => {
     res.status(204).end();
     return;
   }
+  next();
+});
+
+// ==================== V3.2 SECURITY, AUTH, QUOTA, AUDIT & PAYOS ====================
+const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || 'aqueous-zephyr-v4cnq').trim();
+const ADMIN_EMAILS = new Set(
+  ['taminhnghia.com@gmail.com', ...(process.env.ADMIN_EMAILS ? process.env.ADMIN_EMAILS.split(',') : [])]
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+);
+const SERVER_ENV =
+  process.env.VERCEL_ENV === 'production'
+    ? 'production'
+    : process.env.VERCEL_ENV === 'preview'
+      ? 'staging'
+      : process.env.NODE_ENV === 'production'
+        ? 'production'
+        : 'demo';
+
+const AI_QUOTA_FREE = Math.max(1, Number(process.env.AI_DAILY_QUOTA_FREE) || 25);
+const AI_QUOTA_PRO = Math.max(1, Number(process.env.AI_DAILY_QUOTA_PRO) || 250);
+const AI_QUOTA_ENT = Math.max(1, Number(process.env.AI_DAILY_QUOTA_ENTERPRISE) || 2000);
+const RATE_LIMIT_PER_MIN = Math.max(10, Number(process.env.RATE_LIMIT_PER_MIN_IP) || 60);
+const REQUIRE_AUTH_AI_API = process.env.REQUIRE_AUTH_AI_API === 'true';
+
+interface VerifiedUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdmin: boolean;
+}
+
+interface AuditEntry {
+  id: string;
+  ts: string;
+  actor: string;
+  action: string;
+  target: string;
+  status: 'ok' | 'denied' | 'error';
+  detail?: string;
+}
+
+interface PayOSOrderRecord {
+  orderCode: number;
+  userId: string;
+  packageId: string;
+  packageName: string;
+  amountVnd: number;
+  voucherCode?: string;
+  status: 'pending' | 'paid' | 'cancelled';
+  checkoutUrl?: string;
+  qrCode?: string;
+  mode: 'live_payos' | 'payos_unconfigured';
+  createdAt: string;
+  paidAt?: string;
+}
+
+const SERVER_PACKAGE_CATALOG: Record<
+  string,
+  { id: string; name: string; amountVnd: number; durationDays: number; maxJobSlots: number; planTier: 'free' | 'pro' | 'enterprise' }
+> = {
+  pkg_starter: { id: 'pkg_starter', name: 'Gói Cơ Bản (Starter)', amountVnd: 1_490_000, durationDays: 30, maxJobSlots: 5, planTier: 'pro' },
+  pkg_pro: { id: 'pkg_pro', name: 'Gói Chuyên Nghiệp AI (Growth)', amountVnd: 3_990_000, durationDays: 60, maxJobSlots: 15, planTier: 'pro' },
+  pkg_enterprise: { id: 'pkg_enterprise', name: 'Gói Doanh Nghiệp (Enterprise)', amountVnd: 8_990_000, durationDays: 90, maxJobSlots: 50, planTier: 'enterprise' },
+  pkg_branding: { id: 'pkg_branding', name: 'Gói Employer Branding Pro', amountVnd: 4_500_000, durationDays: 60, maxJobSlots: 10, planTier: 'pro' },
+  pkg_credit_100: { id: 'pkg_credit_100', name: 'Gói 100 AI & CV Unlock Credits', amountVnd: 990_000, durationDays: 90, maxJobSlots: 0, planTier: 'pro' },
+};
+
+const auditLogBuffer: AuditEntry[] = [];
+const payosOrders = new Map<number, PayOSOrderRecord>();
+const processedWebhookOrderCodes = new Set<number>();
+const rateLimitBuckets = new Map<string, number[]>();
+const aiUsageDaily = new Map<string, { day: string; count: number }>();
+const aiUsageMonthly = new Map<string, { month: string; count: number }>();
+const systemCounters = {
+  aiRequestsTotal: 0,
+  aiErrorsTotal: 0,
+  rateLimitedTotal: 0,
+  quotaBlockedTotal: 0,
+  payosOrdersCreated: 0,
+  payosWebhooksVerified: 0,
+  payosWebhooksRejected: 0,
+  payosWebhooksDuplicate: 0,
+  estimatedAiCostUsd: 0,
+};
+
+function hashActor(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
+}
+
+function getClientIp(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function recordAudit(actor: string, action: string, target: string, status: AuditEntry['status'], detail?: string) {
+  auditLogBuffer.unshift({
+    id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    ts: new Date().toISOString(),
+    actor: actor.slice(0, 64),
+    action: action.slice(0, 80),
+    target: target.slice(0, 120),
+    status,
+    ...(detail ? { detail: detail.slice(0, 200) } : {}),
+  });
+  if (auditLogBuffer.length > 500) {
+    auditLogBuffer.length = 500;
+  }
+}
+
+let cachedCerts: Record<string, string> = {};
+let cachedCertsExpiresAt = 0;
+
+async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (Object.keys(cachedCerts).length > 0 && now < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const resp = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) {
+    throw new Error(`Không thể tải chứng chỉ xác thực Firebase (HTTP ${resp.status}).`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const maxAgeMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
+  cachedCerts = certs;
+  cachedCertsExpiresAt = now + Math.max(60_000, Math.min(maxAgeMs, 6 * 3600_000));
+  return certs;
+}
+
+function base64UrlDecode(segment: string): Buffer {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return Buffer.from(padded, 'base64');
+}
+
+async function verifyFirebaseIdToken(authHeader?: string): Promise<VerifiedUser | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as { alg?: string; kid?: string };
+  const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as {
+    iss?: string;
+    aud?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) return null;
+  const certs = await fetchFirebasePublicCerts();
+  const cert = certs[header.kid];
+  if (!cert) return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const validSig = verifier.verify(cert, base64UrlDecode(parts[2]));
+  if (!validSig) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.sub || !payload.exp || payload.exp <= nowSec) return null;
+  if (payload.iat && payload.iat > nowSec + 300) return null;
+  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+
+  const email = (payload.email || '').toLowerCase();
+  const emailVerified = Boolean(payload.email_verified);
+  return {
+    uid: payload.sub,
+    email,
+    emailVerified,
+    isAdmin: emailVerified && ADMIN_EMAILS.has(email),
+  };
+}
+
+function checkRateLimit(bucketKey: string, limitPerMin: number): { allowed: boolean; remaining: number; retryAfterSec: number } {
+  const now = Date.now();
+  const windowStart = now - 60_000;
+  const hits = (rateLimitBuckets.get(bucketKey) || []).filter((t) => t > windowStart);
+  if (hits.length >= limitPerMin) {
+    const oldest = hits[0] || now;
+    rateLimitBuckets.set(bucketKey, hits);
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSec: Math.max(1, Math.ceil((oldest + 60_000 - now) / 1000)),
+    };
+  }
+  hits.push(now);
+  rateLimitBuckets.set(bucketKey, hits);
+  if (rateLimitBuckets.size > 5000) {
+    rateLimitBuckets.clear();
+  }
+  return { allowed: true, remaining: Math.max(0, limitPerMin - hits.length), retryAfterSec: 0 };
+}
+
+function checkAndIncrementAiQuota(actorKey: string, dailyLimit: number): { allowed: boolean; usedToday: number; limit: number; usedMonth: number } {
+  const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const dayRec = aiUsageDaily.get(actorKey);
+  const curDayCount = dayRec && dayRec.day === today ? dayRec.count : 0;
+  const monthRec = aiUsageMonthly.get(actorKey);
+  const curMonthCount = monthRec && monthRec.month === month ? monthRec.count : 0;
+
+  if (curDayCount >= dailyLimit) {
+    return { allowed: false, usedToday: curDayCount, limit: dailyLimit, usedMonth: curMonthCount };
+  }
+  const nextDay = curDayCount + 1;
+  const nextMonth = curMonthCount + 1;
+  aiUsageDaily.set(actorKey, { day: today, count: nextDay });
+  aiUsageMonthly.set(actorKey, { month, count: nextMonth });
+  return { allowed: true, usedToday: nextDay, limit: dailyLimit, usedMonth: nextMonth };
+}
+
+function signPayOSData(data: Record<string, unknown>, checksumKey: string): string {
+  const sortedKeys = Object.keys(data).sort();
+  const payload = sortedKeys
+    .map((key) => {
+      const value = data[key];
+      const normalized = value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+      return `${key}=${normalized}`;
+    })
+    .join('&');
+  return crypto.createHmac('sha256', checksumKey).update(payload).digest('hex');
+}
+
+function verifyPayOSSignature(data: Record<string, unknown>, signature: string, checksumKey: string): boolean {
+  if (!signature || !checksumKey) return false;
+  const expected = signPayOSData(data, checksumKey);
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signature, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+// Attach optional verified user, enforce per-IP rate limiting, and enforce daily AI quotas
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health' || req.path === '/payments/payos/webhook' || req.path.startsWith('/seo/')) {
+    next();
+    return;
+  }
+
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`ip:${ip}`, RATE_LIMIT_PER_MIN);
+  res.setHeader('X-RateLimit-Remaining', String(rl.remaining));
+  if (!rl.allowed) {
+    systemCounters.rateLimitedTotal += 1;
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    recordAudit(`ip_${hashActor(ip)}`, 'rate_limit_blocked', req.path, 'denied');
+    res.status(429).json({ error: `Quá nhiều yêu cầu. Vui lòng thử lại sau ${rl.retryAfterSec} giây.` });
+    return;
+  }
+
+  let verifiedUser: VerifiedUser | null = null;
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    try {
+      verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch {
+      verifiedUser = null;
+    }
+  }
+  (req as any).verifiedUser = verifiedUser;
+
+  if (req.path.startsWith('/ai/')) {
+    if (REQUIRE_AUTH_AI_API && !verifiedUser) {
+      recordAudit(`ip_${hashActor(ip)}`, 'ai_auth_required', req.path, 'denied');
+      res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản ViecAi.asia để sử dụng tính năng AI.' });
+      return;
+    }
+    const actorKey = verifiedUser ? `uid:${verifiedUser.uid}` : `ip:${hashActor(ip)}`;
+    const limit = verifiedUser?.isAdmin ? AI_QUOTA_ENT * 2 : verifiedUser ? AI_QUOTA_PRO : AI_QUOTA_FREE;
+    const quota = checkAndIncrementAiQuota(actorKey, limit);
+    res.setHeader('X-AI-Quota-Used', String(quota.usedToday));
+    res.setHeader('X-AI-Quota-Limit', String(quota.limit));
+    if (!quota.allowed) {
+      systemCounters.quotaBlockedTotal += 1;
+      recordAudit(actorKey, 'ai_quota_exceeded', req.path, 'denied', `${quota.usedToday}/${quota.limit}`);
+      res.status(429).json({
+        error: `Bạn đã dùng hết hạn mức AI hôm nay (${quota.usedToday}/${quota.limit}). Vui lòng quay lại ngày mai hoặc nâng cấp gói doanh nghiệp.`,
+      });
+      return;
+    }
+    systemCounters.aiRequestsTotal += 1;
+    systemCounters.estimatedAiCostUsd = Number((systemCounters.estimatedAiCostUsd + 0.0004).toFixed(4));
+  }
+
   next();
 });
 
@@ -140,10 +435,244 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'viecai-api',
+    version: '3.2.0',
+    env: SERVER_ENV,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    payosConfigured: Boolean(
+      process.env.PAYOS_CLIENT_ID && process.env.PAYOS_API_KEY && process.env.PAYOS_CHECKSUM_KEY
+    ),
+    firebaseAuthProject: FIREBASE_PROJECT_ID,
+    firebaseAdminConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
     model: AI_MODEL,
     fallbackModels: FREE_MODEL_CHAIN,
+    uptimeSec: Math.round(process.uptime()),
   });
+});
+
+// ==================== V3.2 QUOTA, MONITORING, AUDIT & SEO ROUTES ====================
+app.get('/api/usage/me', (req, res) => {
+  const user = (req as any).verifiedUser as VerifiedUser | null;
+  if (!user) {
+    return res.status(401).json({ error: 'Cần đăng nhập để xem hạn mức AI.' });
+  }
+  const actorKey = `uid:${user.uid}`;
+  const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const dayRec = aiUsageDaily.get(actorKey);
+  const monthRec = aiUsageMonthly.get(actorKey);
+  const limit = user.isAdmin ? AI_QUOTA_ENT * 2 : AI_QUOTA_PRO;
+  return res.json({
+    uid: user.uid,
+    isAdmin: user.isAdmin,
+    usedToday: dayRec && dayRec.day === today ? dayRec.count : 0,
+    dailyLimit: limit,
+    usedMonth: monthRec && monthRec.month === month ? monthRec.count : 0,
+    resetDate: today,
+  });
+});
+
+app.get('/api/admin/monitoring', (req, res) => {
+  const user = (req as any).verifiedUser as VerifiedUser | null;
+  if (!user || !user.isAdmin) {
+    recordAudit(user?.uid || `ip_${hashActor(getClientIp(req))}`, 'admin_monitoring_access', '/api/admin/monitoring', 'denied');
+    return res.status(403).json({ error: 'Chỉ Quản trị viên đã xác thực mới được xem giám sát hệ thống.' });
+  }
+  const mem = process.memoryUsage();
+  return res.json({
+    version: '3.2.0',
+    env: SERVER_ENV,
+    counters: systemCounters,
+    activeOrdersCount: payosOrders.size,
+    processedWebhooksCount: processedWebhookOrderCodes.size,
+    auditLogCount: auditLogBuffer.length,
+    memoryRssMb: Math.round(mem.rss / (1024 * 1024)),
+    uptimeSec: Math.round(process.uptime()),
+  });
+});
+
+app.get('/api/admin/audit-logs', (req, res) => {
+  const user = (req as any).verifiedUser as VerifiedUser | null;
+  if (!user || !user.isAdmin) {
+    recordAudit(user?.uid || `ip_${hashActor(getClientIp(req))}`, 'admin_audit_access', '/api/admin/audit-logs', 'denied');
+    return res.status(403).json({ error: 'Chỉ Quản trị viên đã xác thực mới được xem Audit Log.' });
+  }
+  const limitParam = Math.min(200, Math.max(10, Number(req.query.limit) || 50));
+  return res.json({
+    total: auditLogBuffer.length,
+    logs: auditLogBuffer.slice(0, limitParam),
+  });
+});
+
+app.get('/api/seo/robots.txt', (_req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(
+    ['User-agent: *', 'Allow: /', 'Disallow: /api/admin/', 'Disallow: /api/payments/', 'Disallow: /admin', 'Sitemap: https://viecai.asia/api/seo/sitemap.xml'].join('\n')
+  );
+});
+
+app.get('/api/seo/sitemap.xml', (_req, res) => {
+  const base = 'https://viecai.asia';
+  const staticPaths = ['/', '/?view=companies', '/?view=cv-builder', '/?view=ecosystem', '/?view=tools', '/?view=assessments'];
+  const xmlItems = staticPaths
+    .map((p) => `<url><loc>${base}${p.replace(/&/g, '&amp;')}</loc><changefreq>daily</changefreq><priority>${p === '/' ? '1.0' : '0.8'}</priority></url>`)
+    .join('');
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${xmlItems}</urlset>`);
+});
+
+// ==================== V3.2 PAYOS PAYMENT GATEWAY ====================
+app.post('/api/payments/payos/create-order', async (req, res) => {
+  const user = (req as any).verifiedUser as VerifiedUser | null;
+  if (!user) {
+    return res.status(401).json({ error: 'Vui lòng đăng nhập để tạo đơn thanh toán PayOS.' });
+  }
+  const { packageId, voucherCode } = req.body ?? {};
+  const pkg = SERVER_PACKAGE_CATALOG[String(packageId || '')];
+  if (!pkg) {
+    return res.status(400).json({ error: 'Gói dịch vụ không hợp lệ.' });
+  }
+
+  let amountVnd = pkg.amountVnd;
+  let appliedVoucher: string | undefined;
+  const vCode = String(voucherCode || '').trim().toUpperCase();
+  if (vCode === 'VIECAI20' && amountVnd >= 1_000_000) {
+    amountVnd = Math.max(100_000, Math.round(amountVnd * 0.8));
+    appliedVoucher = vCode;
+  } else if (vCode === 'PRO500K' && amountVnd >= 1_500_000) {
+    amountVnd = Math.max(100_000, amountVnd - 500_000);
+    appliedVoucher = vCode;
+  }
+
+  const orderCode = Number(`${Date.now().toString().slice(-8)}${Math.floor(10 + Math.random() * 89)}`);
+  const clientId = (process.env.PAYOS_CLIENT_ID || '').trim();
+  const apiKey = (process.env.PAYOS_API_KEY || '').trim();
+  const checksumKey = (process.env.PAYOS_CHECKSUM_KEY || '').trim();
+
+  if (!clientId || !apiKey || !checksumKey) {
+    const pendingOrder: PayOSOrderRecord = {
+      orderCode,
+      userId: user.uid,
+      packageId: pkg.id,
+      packageName: pkg.name,
+      amountVnd,
+      voucherCode: appliedVoucher,
+      status: 'pending',
+      mode: 'payos_unconfigured',
+      createdAt: new Date().toISOString(),
+    };
+    payosOrders.set(orderCode, pendingOrder);
+    systemCounters.payosOrdersCreated += 1;
+    recordAudit(user.uid, 'payos_order_created_sandbox', String(orderCode), 'ok', `${pkg.id}:${amountVnd}`);
+    return res.json({
+      order: pendingOrder,
+      notice:
+        'Đơn hàng đang ở trạng thái chờ thanh toán (pending). Cấu hình PAYOS_CLIENT_ID, PAYOS_API_KEY và PAYOS_CHECKSUM_KEY trên server để tạo mã QR PayOS thật và kích hoạt tự động qua webhook.',
+    });
+  }
+
+  try {
+    const returnUrl = process.env.PAYOS_RETURN_URL || 'https://viecai.asia/?payment=success';
+    const cancelUrl = process.env.PAYOS_CANCEL_URL || 'https://viecai.asia/?payment=cancelled';
+    const description = `ViecAI ${pkg.id.replace('pkg_', '').toUpperCase()} ${orderCode}`.slice(0, 25);
+    const sigPayload = { amount: amountVnd, cancelUrl, description, orderCode, returnUrl };
+    const signature = signPayOSData(sigPayload, checksumKey);
+
+    const payosRes = await fetch('https://api-merchant.payos.vn/v2/payment-requests', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-client-id': clientId,
+        'x-api-key': apiKey,
+      },
+      body: JSON.stringify({ ...sigPayload, signature }),
+    });
+    const payosJson = (await payosRes.json().catch(() => ({}))) as any;
+    if (!payosRes.ok || payosJson?.code !== '00') {
+      recordAudit(user.uid, 'payos_order_failed', String(orderCode), 'error', payosJson?.desc || `HTTP ${payosRes.status}`);
+      return res.status(502).json({ error: `PayOS từ chối tạo đơn: ${payosJson?.desc || `HTTP ${payosRes.status}`}` });
+    }
+
+    const order: PayOSOrderRecord = {
+      orderCode,
+      userId: user.uid,
+      packageId: pkg.id,
+      packageName: pkg.name,
+      amountVnd,
+      voucherCode: appliedVoucher,
+      status: 'pending',
+      checkoutUrl: payosJson.data?.checkoutUrl,
+      qrCode: payosJson.data?.qrCode,
+      mode: 'live_payos',
+      createdAt: new Date().toISOString(),
+    };
+    payosOrders.set(orderCode, order);
+    systemCounters.payosOrdersCreated += 1;
+    recordAudit(user.uid, 'payos_order_created_live', String(orderCode), 'ok', `${pkg.id}:${amountVnd}`);
+    return res.json({ order });
+  } catch (err) {
+    recordAudit(user.uid, 'payos_order_exception', String(orderCode), 'error');
+    return res.status(500).json({ error: `Không thể kết nối cổng thanh toán PayOS: ${err instanceof Error ? err.message : String(err)}` });
+  }
+});
+
+app.post('/api/payments/payos/webhook', (req, res) => {
+  const checksumKey = (process.env.PAYOS_CHECKSUM_KEY || '').trim();
+  const body = req.body ?? {};
+  const data = body.data;
+  const signature = String(body.signature || '');
+
+  if (!checksumKey) {
+    return res.status(503).json({ error: 'Máy chủ chưa cấu hình PAYOS_CHECKSUM_KEY để xác minh chữ ký webhook.' });
+  }
+  if (!data || typeof data !== 'object' || !verifyPayOSSignature(data, signature, checksumKey)) {
+    systemCounters.payosWebhooksRejected += 1;
+    recordAudit(`ip_${hashActor(getClientIp(req))}`, 'payos_webhook_invalid_sig', String(data?.orderCode || 'unknown'), 'denied');
+    return res.status(401).json({ error: 'Chữ ký webhook PayOS không hợp lệ.' });
+  }
+
+  const orderCode = Number(data.orderCode);
+  const amount = Number(data.amount);
+  const code = String(data.code || body.code || '');
+
+  if (processedWebhookOrderCodes.has(orderCode)) {
+    systemCounters.payosWebhooksDuplicate += 1;
+    return res.json({ ok: true, duplicate: true, orderCode });
+  }
+
+  const order = payosOrders.get(orderCode);
+  if (order && amount !== order.amountVnd) {
+    systemCounters.payosWebhooksRejected += 1;
+    recordAudit('payos_webhook', 'payos_amount_mismatch', String(orderCode), 'denied', `expected:${order.amountVnd},got:${amount}`);
+    return res.status(400).json({ error: 'Số tiền thanh toán không khớp với đơn hàng.' });
+  }
+
+  if (code === '00') {
+    processedWebhookOrderCodes.add(orderCode);
+    if (order) {
+      order.status = 'paid';
+      order.paidAt = new Date().toISOString();
+    }
+    systemCounters.payosWebhooksVerified += 1;
+    recordAudit('payos_webhook', 'payos_payment_verified', String(orderCode), 'ok', `amount:${amount}`);
+  }
+
+  return res.json({ ok: true, verified: true, orderCode, paid: code === '00' });
+});
+
+app.get('/api/payments/payos/status/:orderCode', (req, res) => {
+  const user = (req as any).verifiedUser as VerifiedUser | null;
+  if (!user) {
+    return res.status(401).json({ error: 'Cần đăng nhập để kiểm tra trạng thái đơn hàng.' });
+  }
+  const code = Number(req.params.orderCode);
+  const order = payosOrders.get(code);
+  if (!order) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+  }
+  if (order.userId !== user.uid && !user.isAdmin) {
+    return res.status(403).json({ error: 'Không có quyền xem đơn hàng của tài khoản khác.' });
+  }
+  return res.json({ order });
 });
 
 // 1. AI Resume Screening & Job Matching
@@ -1292,6 +1821,11 @@ function isSafePublicHttpsUrl(raw: string): boolean {
 
 app.post('/api/alerts/send-bot', async (req, res) => {
   try {
+    const user = (req as any).verifiedUser as VerifiedUser | null;
+    if (!user) {
+      recordAudit(`ip_${hashActor(getClientIp(req))}`, 'bot_alert_unauthenticated', '/api/alerts/send-bot', 'denied');
+      return res.status(401).json({ error: 'Vui lòng đăng nhập để cấu hình hoặc gửi thông báo Bot.' });
+    }
     const {
       channel,
       telegramChatId,
