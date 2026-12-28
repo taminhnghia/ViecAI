@@ -34,6 +34,7 @@ import {
   ApplicationRecord,
   AssessmentRecord,
   CVDocument,
+  Company,
   InterviewSchedule,
   Job,
   UserProfile,
@@ -46,7 +47,7 @@ import {
   reviewLaborContractWithAI,
   SalaryNegotiationResult,
 } from '../services/aiService';
-import { SAMPLE_VIETNAM_CONTRACT, SEED_COMPANIES } from '../data/seedData';
+import { SAMPLE_VIETNAM_CONTRACT } from '../data/seedData';
 import { buildGoogleCalendarUrl, downloadInterviewIcs } from '../utils/calendarIcs';
 import { SalaryRadarView } from './SalaryRadarView';
 import { PublicPortfolioQRCard } from './PublicPortfolioQRCard';
@@ -125,6 +126,7 @@ const DEFAULT_INCOGNITO: IncognitoSettings = {
 };
 
 interface CareerToolsViewProps {
+  companies?: Company[];
   userProfile: UserProfile | null;
   candidateApplications: ApplicationRecord[];
   interviewSchedules: InterviewSchedule[];
@@ -224,6 +226,7 @@ function toSlug(name: string): string {
 }
 
 export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
+  companies = [],
   userProfile,
   candidateApplications,
   interviewSchedules,
@@ -2034,7 +2037,7 @@ export const CareerToolsView: React.FC<CareerToolsViewProps> = ({
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 <span>Chặn nhanh doanh nghiệp trên sàn:</span>
-                {SEED_COMPANIES.slice(0, 4).map((c) => (
+                {companies.slice(0, 4).map((c) => (
                   <button
                     key={c.id}
                     type="button"

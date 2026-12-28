@@ -30,6 +30,7 @@ import { CompanyBrandMark, CompanyHrAvatar, CompanyVisualCover } from './Company
 import { getJobDeadlineInfo } from '../utils/jobDeadline';
 
 interface CompanyBoothsViewProps {
+  demoCatalog: boolean;
   companies: Company[];
   jobs: Job[];
   reviews?: CompanyReview[];
@@ -44,6 +45,7 @@ type DirectoryFilter = 'all' | 'pro' | 'following' | 'reels';
 type BoothTab = 'jobs' | 'culture' | 'reviews';
 
 export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
+  demoCatalog,
   companies,
   jobs,
   reviews = [],
@@ -99,30 +101,30 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
     return companies.map((comp) => {
       const compJobs = jobs.filter((j) => j.status === 'active' && j.companyId === comp.id);
       const compReviews = reviews.filter((r) => r.companyId === comp.id);
-      const avgResponse = compJobs.length
-        ? Math.round(compJobs.reduce((acc, j) => acc + (j.responseRatePct ?? 92), 0) / compJobs.length)
-        : 93;
-      const avgHours = compJobs.length
-        ? Math.round(compJobs.reduce((acc, j) => acc + (j.avgResponseHours ?? 16), 0) / compJobs.length)
-        : 16;
-      const minSal = compJobs.length ? Math.min(...compJobs.map((j) => j.salaryMin)) : 22;
-      const maxSal = compJobs.length ? Math.max(...compJobs.map((j) => j.salaryMax)) : 65;
+      const avgResponse = demoCatalog && compJobs.length
+        ? Math.round(compJobs.reduce((acc, j) => acc + (j.responseRatePct ?? 0), 0) / compJobs.length)
+        : null;
+      const avgHours = demoCatalog && compJobs.length
+        ? Math.round(compJobs.reduce((acc, j) => acc + (j.avgResponseHours ?? 0), 0) / compJobs.length)
+        : null;
+      const minSal = compJobs.length ? Math.min(...compJobs.map((j) => j.salaryMin)) : null;
+      const maxSal = compJobs.length ? Math.max(...compJobs.map((j) => j.salaryMax)) : null;
       return {
         ...comp,
         activeJobs: compJobs,
         compReviews,
-        liveOpenCount: Math.max(comp.openJobsCount, compJobs.length),
+        liveOpenCount: compJobs.length,
         avgResponse,
         avgHours,
-        salaryRangeLabel: `${minSal}–${maxSal} Tr`,
+        salaryRangeLabel: minSal === null ? "Chưa có tin mở" : `${minSal}–${maxSal} Tr`,
       };
     });
-  }, [companies, jobs, reviews]);
+  }, [companies, jobs, reviews, demoCatalog]);
 
   const filteredCompanies = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = enrichedCompanies.filter((comp) => {
-      if (dirFilter === 'pro' && !comp.taxVerified && !comp.verified) return false;
+      if (dirFilter === 'pro' && comp.taxVerified !== true) return false;
       if (dirFilter === 'following' && !followedIds.includes(comp.id)) return false;
       if (q) {
         const hay = `${comp.name} ${comp.industry} ${comp.location} ${comp.taxCode || ''}`.toLowerCase();
@@ -204,15 +206,15 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
             <div className="flex items-center gap-1.5 min-w-0 max-w-full text-[11px] sm:text-xs font-semibold text-amber-400">
               <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span className="truncate">
-                <span className="sm:hidden">Công ty Pro · 100% MST & Anti-Ghosting</span>
-                <span className="hidden sm:inline">Danh bạ Công ty Pro · 100% Xác thực MST & Anti-Ghosting</span>
+                <span className="sm:hidden">Danh bạ doanh nghiệp</span>
+                <span className="hidden sm:inline">Danh bạ doanh nghiệp · Trạng thái MST riêng từng hồ sơ</span>
               </span>
             </div>
             <h1 className="viecai-hero-title text-[18px] sm:text-4xl font-extrabold tracking-tight leading-[1.18] sm:leading-[1.14] [text-wrap:balance]">
-              Khám phá Top Công ty đang tuyển & Văn hóa thực tế
+              Khám phá hồ sơ doanh nghiệp & tin tuyển dụng
             </h1>
             <p className="viecai-hero-desc hidden sm:block text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-              Kết hợp chuẩn đánh giá doanh nghiệp minh bạch, Reels văn phòng thực tế 30s, dải lương công khai và tốc độ phản hồi HR đo lường tự động.
+              Xem hồ sơ, ảnh và dải lương do doanh nghiệp cung cấp. Trạng thái xác minh và thống kê phản hồi xuất hiện khi có dữ liệu phù hợp.
             </p>
 
             {/* Compact Unified Company Search Row */}
@@ -248,10 +250,9 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                 <span className="hidden sm:inline">Doanh nghiệp xác thực</span>
               </div>
               <div className="text-sm sm:text-2xl font-extrabold font-mono tabular-nums text-white leading-tight">
-                {enrichedCompanies.length}
-                <span className="hidden sm:inline"> Pro</span>
+                {enrichedCompanies.filter(c => c.taxVerified === true).length}
               </div>
-              <div className="hidden sm:block text-[11px] text-amber-400 font-medium">Đã đối soát MST & GPKD</div>
+              <div className="hidden sm:block text-[11px] text-amber-400 font-medium">MST được đánh dấu xác thực</div>
             </div>
             <div className="bg-white/[0.06] backdrop-blur-xs border border-white/10 rounded-xl sm:rounded-2xl p-2 sm:p-4 text-center sm:text-left space-y-0.5">
               <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">
@@ -259,21 +260,20 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                 <span className="hidden sm:inline">Vị trí đang mở</span>
               </div>
               <div className="text-sm sm:text-2xl font-extrabold font-mono tabular-nums text-blue-400 leading-tight">
-                {totalOpenJobs}+
+                {totalOpenJobs}
                 <span className="hidden sm:inline"> Job</span>
               </div>
               <div className="hidden sm:block text-[11px] text-slate-300">Công khai lương Gross & Net</div>
             </div>
             <div className="bg-white/[0.06] backdrop-blur-xs border border-white/10 rounded-xl sm:rounded-2xl p-2 sm:p-4 text-center sm:text-left space-y-0.5">
               <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">
-                <span className="sm:hidden">HR &lt;16h</span>
+                <span className="sm:hidden">HR</span>
                 <span className="hidden sm:inline">Tốc độ HR phản hồi</span>
               </div>
               <div className="text-sm sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-400 leading-tight">
-                92%
-                <span className="hidden sm:inline"> · &lt;16h</span>
+                {demoCatalog ? "92% (mẫu)" : "—"}
               </div>
-              <div className="hidden sm:block text-[11px] text-slate-300">Cam kết không bơ hồ sơ</div>
+              <div className="hidden sm:block text-[11px] text-slate-300">Chưa có thống kê HR toàn sàn đã xác minh</div>
             </div>
             <div className="bg-white/[0.06] backdrop-blur-xs border border-white/10 rounded-xl sm:rounded-2xl p-2 sm:p-4 text-center sm:text-left space-y-0.5">
               <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">Theo dõi</div>
@@ -399,7 +399,7 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                       <div className="absolute bottom-2 right-2 sm:bottom-2.5 sm:right-3 flex items-center gap-1.5 text-white">
                         <span className="inline-flex items-center gap-0.5 sm:gap-1 text-[11px] sm:text-xs font-bold font-mono tabular-nums drop-shadow-sm">
                           <Star className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-amber-400 text-amber-400" />
-                          {comp.rating.toFixed(1)}
+                          {comp.rating > 0 ? comp.rating.toFixed(1) : "Chưa có đánh giá"}
                         </span>
                       </div>
                     </CompanyVisualCover>
@@ -499,7 +499,7 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                     <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                     <span className="truncate">
                       {selectedCompany.taxVerified
-                        ? `Pro Verified · MST ${selectedCompany.taxCode || ''}`
+                        ? `MST xác thực · ${selectedCompany.taxCode || ""}`
                         : selectedCompany.verified
                           ? 'Doanh nghiệp xác thực'
                           : 'Chờ xác thực'}
@@ -507,7 +507,7 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                   </span>
                   <span className="inline-flex items-center gap-1 text-xs font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 shrink-0">
                     <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                    {selectedCompany.rating.toFixed(1)}
+                    {selectedCompany.rating > 0 ? selectedCompany.rating.toFixed(1) : "Chưa có đánh giá"}
                   </span>
                 </div>
 
@@ -568,7 +568,7 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                   <div className="p-2 sm:p-3 rounded-xl bg-slate-50 dark:bg-[#090E1A] border border-slate-200/80 dark:border-slate-800 text-center sm:text-left">
                     <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">HR phản hồi</div>
                     <div className="text-xs font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
-                      {selectedCompany.avgResponse}% <span className="hidden sm:inline">· ~{selectedCompany.avgHours}h</span>
+                      {selectedCompany.avgResponse === null ? "Chưa có số liệu" : `${selectedCompany.avgResponse}% (mẫu)`}
                     </div>
                   </div>
                   <div className="p-2 sm:p-3 rounded-xl bg-slate-50 dark:bg-[#090E1A] border border-slate-200/80 dark:border-slate-800 text-center sm:text-left">
@@ -718,11 +718,11 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums">
                               <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
                                 <Clock className="w-3 h-3 shrink-0" />
-                                HR {job.responseRatePct ?? 92}% (~{job.avgResponseHours ?? 16}h)
+                                {demoCatalog && job.responseRatePct !== undefined ? `HR ${job.responseRatePct}% (mẫu)` : "HR: chưa có số liệu"}
                               </span>
                               <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400">
                                 <TrendingUp className="w-3 h-3 text-amber-500 shrink-0" />
-                                +{job.marketSalaryDeltaPct ?? 8}% thị trường
+                                {demoCatalog && job.marketSalaryDeltaPct !== undefined ? `${job.marketSalaryDeltaPct}% (mẫu)` : "Chưa có số liệu thị trường"}
                               </span>
                               {(() => {
                                 const dl = getJobDeadlineInfo(job.deadline);
@@ -926,7 +926,7 @@ export const CompanyBoothsView: React.FC<CompanyBoothsViewProps> = ({
                   <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] sm:text-xs text-slate-300 font-mono tabular-nums">
                     <span>Quy mô: {selectedCompany.size}</span>
                     <span>·</span>
-                    <span>Đánh giá: {selectedCompany.rating.toFixed(1)}/5.0</span>
+                    <span>Đánh giá: {selectedCompany.rating > 0 ? `${selectedCompany.rating.toFixed(1)}/5.0` : "Chưa có đánh giá"}</span>
                     <span>·</span>
                     <span>{selectedCompany.liveOpenCount} vị trí mở</span>
                   </div>

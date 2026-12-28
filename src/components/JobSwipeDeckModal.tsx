@@ -15,6 +15,7 @@ import {
 import { CVDocument, Job, UserProfile } from '../types';
 
 interface JobSwipeDeckModalProps {
+  demoCatalog: boolean;
   open: boolean;
   jobs: Job[];
   userProfile: UserProfile | null;
@@ -47,17 +48,18 @@ function computeQuickMatch(job: Job, skills: string[]): { score: number; matched
   const userNorm = skills.map((s) => s.trim().toLowerCase()).filter(Boolean);
   const jobSkills = job.skills || [];
   if (userNorm.length === 0 || jobSkills.length === 0) {
-    return { score: 82, matched: jobSkills.slice(0, 2), missing: jobSkills.slice(2, 4) };
+    return { score: 0, matched: [], missing: jobSkills };
   }
   const matched = jobSkills.filter((js) =>
     userNorm.some((us) => js.toLowerCase().includes(us) || us.includes(js.toLowerCase()))
   );
   const missing = jobSkills.filter((js) => !matched.includes(js));
-  const score = Math.min(98, Math.max(66, Math.round(62 + (matched.length / Math.max(1, jobSkills.length)) * 36)));
+  const score = Math.round((matched.length / Math.max(1, jobSkills.length)) * 100);
   return { score, matched, missing };
 }
 
 export const JobSwipeDeckModal: React.FC<JobSwipeDeckModalProps> = ({
+  demoCatalog,
   open,
   jobs,
   userProfile,
@@ -118,6 +120,7 @@ export const JobSwipeDeckModal: React.FC<JobSwipeDeckModalProps> = ({
 
   const handleApplyRight = useCallback(async () => {
     if (!currentJob || submitting) return;
+    if (demoCatalog) { setStatusBanner("Tin minh hoạ không nhận hồ sơ thật."); return; }
     if (!userProfile) {
       onRequireAuth();
       return;
@@ -140,17 +143,19 @@ export const JobSwipeDeckModal: React.FC<JobSwipeDeckModalProps> = ({
         candidateSkills: activeSkills.slice(0, 15),
         coverLetter: `Chào đội ngũ HR ${currentJob.companyName}, tôi ứng tuyển nhanh vị trí ${currentJob.title} qua tính năng Swipe 1-chạm ViecAi.asia (độ khớp AI ${match.score}%).`,
         aiMatchScore: match.score,
-        aiMatchReasons: match.matched.length > 0 ? [`Khớp kỹ năng: ${match.matched.slice(0, 3).join(', ')}`] : ['Phù hợp định hướng vị trí'],
+        aiMatchReasons: match.matched.length > 0 ? [`Khớp kỹ năng: ${match.matched.slice(0, 3).join(', ')}`] : ['Chưa có kỹ năng khớp hoặc chưa đủ dữ liệu'],
         aiMissingSkills: match.missing.slice(0, 3),
       });
       setDismissedIds((prev) => [...prev, currentJob.id]);
       setStatusBanner(`Đã ứng tuyển 1 chạm vào ${currentJob.companyName} (${currentJob.title})!`);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Không thể gửi hồ sơ.");
     } finally {
       setSubmitting(false);
       setDragX(0);
       setDragY(0);
     }
-  }, [currentJob, submitting, userProfile, onRequireAuth, appliedJobIds, userCVs, activeSkills, onQuickApply]);
+  }, [currentJob, submitting, userProfile, onRequireAuth, appliedJobIds, userCVs, activeSkills, onQuickApply, demoCatalog]);
 
   useEffect(() => {
     if (!open) return;
@@ -317,9 +322,9 @@ export const JobSwipeDeckModal: React.FC<JobSwipeDeckModalProps> = ({
                     </h3>
                   </div>
                   <div className="px-2.5 py-1 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-center shrink-0">
-                    <div className="text-[10px] font-semibold text-blue-600 dark:text-blue-300">Khớp AI</div>
+                    <div className="text-[10px] font-semibold text-blue-600 dark:text-blue-300">Khớp kỹ năng (ước tính)</div>
                     <div className="text-base font-extrabold font-mono tabular-nums text-blue-700 dark:text-blue-300 leading-none">
-                      {currentMatch?.score ?? 84}%
+                      {activeSkills.length && currentJob.skills?.length && currentMatch !== null ? `${currentMatch.score}%` : "Chưa đủ dữ liệu"}
                     </div>
                   </div>
                 </div>
@@ -339,7 +344,7 @@ export const JobSwipeDeckModal: React.FC<JobSwipeDeckModalProps> = ({
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">Tốc độ phản hồi HR</div>
                     <div className="text-sm font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
                       <Clock className="w-3.5 h-3.5" />
-                      {currentJob.responseRatePct ?? 92}% (~{currentJob.avgResponseHours ?? 14}h)
+                      {demoCatalog && currentJob.responseRatePct !== undefined ? `${currentJob.responseRatePct}% (mẫu)` : "Chưa có số liệu"}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {WORK_MODE_LABEL[currentJob.workMode]} · {currentJob.level}

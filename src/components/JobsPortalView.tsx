@@ -74,6 +74,7 @@ import { JobSwipeDeckModal } from './JobSwipeDeckModal';
 import { SkillGapRoadmapModal } from './SkillGapRoadmapModal';
 
 interface JobsPortalViewProps {
+  demoCatalog: boolean;
   jobs: Job[];
   companies: Company[];
   userProfile: UserProfile | null;
@@ -162,12 +163,12 @@ function estimateNetMillionVnd(grossMillion: number): number {
   return Math.round(((beforeTax - pit) / 1_000_000) * 10) / 10;
 }
 
-function getJobTransparency(job: Job) {
-  const responseRate = job.responseRatePct ?? 90;
-  const avgHours = job.avgResponseHours ?? 18;
-  const postedDays = job.postedDaysAgo ?? 4;
-  const marketDelta = job.marketSalaryDeltaPct ?? 8;
-  const isGhostRisk = postedDays >= 30 || responseRate < 60;
+function getJobTransparency(job: Job, demoCatalog: boolean) {
+  const responseRate = demoCatalog ? job.responseRatePct ?? null : null;
+  const avgHours = demoCatalog ? job.avgResponseHours ?? null : null;
+  const postedDays = demoCatalog ? job.postedDaysAgo ?? null : null;
+  const marketDelta = demoCatalog ? job.marketSalaryDeltaPct ?? null : null;
+  const isGhostRisk = (postedDays !== null && postedDays >= 30) || (responseRate !== null && responseRate < 60);
   const estNetMin = estimateNetMillionVnd(job.salaryMin);
   const estNetMax = estimateNetMillionVnd(job.salaryMax);
   return {
@@ -181,6 +182,7 @@ function getJobTransparency(job: Job) {
 }
 
 export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
+  demoCatalog,
   jobs,
   companies,
   userProfile,
@@ -355,11 +357,11 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   };
 
   const [autoMatchLocal, setAutoMatchLocal] = useState<boolean>(
-    userProfile?.autoMatchEnabled !== false
+    userProfile?.autoMatchEnabled === true
   );
   useEffect(() => {
     if (userProfile) {
-      setAutoMatchLocal(userProfile.autoMatchEnabled !== false);
+      setAutoMatchLocal(userProfile.autoMatchEnabled === true);
     }
   }, [userProfile]);
 
@@ -393,7 +395,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       if (onlyUrgent && !job.isUrgent) {
         return false;
       }
-      if (onlyHighResponse && (job.responseRatePct ?? 90) < 90) {
+      if (onlyHighResponse && (job.responseRatePct ?? 0) < 90) {
         return false;
       }
       if (onlySaved && !savedJobIds.includes(job.id)) {
@@ -428,7 +430,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         return da - db;
       }
       if (sortBy === 'salary') return b.salaryMax - a.salaryMax;
-      if (sortBy === 'response') return (b.responseRatePct ?? 90) - (a.responseRatePct ?? 90);
+      if (sortBy === 'response') return (b.responseRatePct ?? 0) - (a.responseRatePct ?? 0);
       if (sortBy === 'ai') {
         const scoreA = aiRecs[a.id]?.matchScore ?? 0;
         const scoreB = aiRecs[b.id]?.matchScore ?? 0;
@@ -727,6 +729,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
   const handleSubmitApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedJob) return;
+    if (demoCatalog) { setMatchError('Tin minh hoạ không nhận hồ sơ thật.'); return; }
     if (getJobDeadlineInfo(selectedJob.deadline).status === 'expired') {
       setMatchError('Vị trí này đã hết hiệu lực tuyển dụng nên tạm khóa nhận hồ sơ mới.');
       return;
@@ -740,7 +743,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       const chosenCv = userCVs.find((c) => c.id === selectedCvId);
       const skills = chosenCv?.skills?.length ? chosenCv.skills : userProfile.skills || [];
       const recScore = aiRecs[selectedJob.id]?.matchScore;
-      const computedScore = matchResult?.score ?? tailorResult?.atsScore ?? recScore ?? 82;
+      const computedScore = matchResult?.score ?? tailorResult?.atsScore ?? recScore ?? 0;
 
       await onApplyJob(selectedJob, {
         cvTitle: chosenCv?.title || `Hồ sơ nhanh - ${userProfile.displayName}`,
@@ -754,7 +757,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         aiMatchScore: Math.max(0, Math.min(100, Math.round(computedScore))),
         aiMatchReasons:
           matchResult?.reasons?.slice(0, 6) ||
-          (aiRecs[selectedJob.id]?.reason ? [aiRecs[selectedJob.id].reason] : ['Hồ sơ phù hợp với yêu cầu vị trí']),
+          (aiRecs[selectedJob.id]?.reason ? [aiRecs[selectedJob.id].reason] : ['Chưa có kết quả phân tích phù hợp']),
         aiMissingSkills:
           matchResult?.missingSkills?.slice(0, 6) || tailorResult?.missingKeywords?.slice(0, 6) || [],
       });
@@ -823,7 +826,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       detail:
         candidateApplications.length > 0
           ? `${candidateApplications.length} đơn đang theo dõi phản hồi HR`
-          : 'Không lo bị ghost nhờ SLA phản hồi 48h',
+          : 'Theo dõi phản hồi theo từng hồ sơ; không cam kết thời gian',
       cta: candidateApplications.length > 0 && onOpenKanban ? 'Mở Kanban' : 'Xem việc phù hợp',
       onClick: () => {
         if (candidateApplications.length > 0 && onOpenKanban) {
@@ -843,12 +846,12 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
       const found = activeJobs.find((j) => j.id === best.jobId);
       if (found) return { job: found, score: best.matchScore };
     }
-    return activeJobs[0] ? { job: activeJobs[0], score: 92 } : null;
-  }, [aiRecs, activeJobs]);
+    return demoCatalog && activeJobs[0] ? { job: activeJobs[0], score: 92 } : null;
+  }, [aiRecs, activeJobs, demoCatalog]);
 
   // Reusable Job Detail Reader (used in desktop right split-pane & mobile drawer)
   const renderJobReaderPanel = (job: Job, inModal = false) => {
-    const meta = getJobTransparency(job);
+    const meta = getJobTransparency(job, demoCatalog);
     const isApplied = appliedJobIds.has(job.id) || applySuccessJobId === job.id;
     return (
       <div className={`space-y-6 ${inModal ? '' : ''}`}>
@@ -865,7 +868,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   <Building2 className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
                   {job.companyName}
                 </button>
-                {job.taxVerifiedCompany !== false && (
+                {job.taxVerifiedCompany === true && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
@@ -945,28 +948,28 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               <div className="text-[11px] text-slate-500 dark:text-slate-400">So với thị trường VN</div>
               <div className="text-sm font-bold font-mono tabular-nums text-slate-950 dark:text-white mt-0.5 flex items-center gap-1">
                 <TrendingUp className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                {meta.marketDelta >= 0 ? `+${meta.marketDelta}%` : `${meta.marketDelta}%`}
+                {meta.marketDelta === null ? "Chưa có số liệu" : `${meta.marketDelta >= 0 ? "+" : ""}${meta.marketDelta}%`}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                {meta.marketDelta >= 10 ? 'Cao hơn mặt bằng' : 'Đúng chuẩn thị trường'}
+                {demoCatalog ? 'Số liệu minh hoạ' : 'Chưa xác minh độc lập'}
               </div>
             </div>
             <div className="p-3 bg-slate-50/90 dark:bg-[#090E1A] rounded-xl border border-slate-200/80 dark:border-slate-800">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">Tỷ lệ HR phản hồi</div>
               <div className="text-sm font-bold font-mono tabular-nums text-slate-950 dark:text-white mt-0.5">
-                {meta.responseRate}% · ~{meta.avgHours}h
+                {meta.responseRate === null ? "Chưa có số liệu" : `${meta.responseRate}%${meta.avgHours === null ? "" : ` · ~${meta.avgHours}h`}`}
               </div>
               <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
-                {meta.isGhostRisk ? 'Cần lưu ý tốc độ' : 'Cam kết không bơ CV'}
+                {demoCatalog ? 'Số liệu minh hoạ' : 'Không cam kết thời gian phản hồi'}
               </div>
             </div>
             <div className="p-3 bg-slate-50/90 dark:bg-[#090E1A] rounded-xl border border-slate-200/80 dark:border-slate-800">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">Độ tươi & Cạnh tranh</div>
               <div className="text-sm font-bold font-mono tabular-nums text-slate-950 dark:text-white mt-0.5">
-                {meta.postedDays} ngày trước
+                {meta.postedDays === null ? "Chưa có số liệu" : `${meta.postedDays} ngày trước`}
               </div>
               <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {job.applicantsCount ?? 18} ứng viên đã nộp
+                {demoCatalog && job.applicantsCount !== undefined ? `${job.applicantsCount} ứng viên (mẫu)` : "Chưa có thống kê ứng tuyển"}
               </div>
             </div>
           </div>
@@ -1359,7 +1362,9 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
 
         {/* Inline Fast Apply Box */}
         <div className="pt-5 border-t border-slate-200/80 dark:border-slate-800">
-          {isApplied ? (
+          {demoCatalog ? (
+            <p className="p-4 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-sm">Tin minh hoạ — không nhận hồ sơ thật.</p>
+          ) : isApplied ? (
             <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <CheckCircle2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
@@ -1368,7 +1373,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                     Đã gửi hồ sơ ứng tuyển thành công
                   </div>
                   <div className="text-xs text-emerald-800 dark:text-emerald-400">
-                    HR dự kiến phản hồi trong ~{meta.avgHours} giờ · Theo dõi tiến độ tại bảng Kanban.
+                    Theo dõi tiến độ tại bảng Kanban. Chưa có cam kết thời gian phản hồi.
                   </div>
                 </div>
               </div>
@@ -1544,7 +1549,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 Tìm việc chất lượng cao, minh bạch phản hồi HR bằng AI
               </h1>
               <p className="viecai-hero-desc hidden sm:block text-xs sm:text-[13px] text-slate-300 leading-snug max-w-2xl">
-                Đọc JD chia đôi màn hình, xem trước lương Net, so sánh việc làm và khám phá Công ty Pro xác thực MST.
+                Đọc JD, xem lương Net ước tính, so sánh việc làm và xem trạng thái xác minh MST của doanh nghiệp.
               </p>
             </div>
 
@@ -1643,7 +1648,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
           <div className="hidden md:block lg:col-span-4 relative rounded-xl overflow-hidden border border-white/10 h-[156px] lg:h-[168px]">
             <SafeImage
               src={GENERATED_IMAGES.hero}
-              alt="Không gian làm việc công nghệ hiện đại tại TP. Hồ Chí Minh"
+              alt="Ảnh minh hoạ không gian làm việc công nghệ"
               className="w-full h-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#090E1A]/90 via-[#090E1A]/25 to-transparent flex flex-col justify-end p-3.5">
@@ -1651,7 +1656,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 Chuẩn minh bạch mới
               </p>
               <p className="text-xs font-semibold text-white leading-snug line-clamp-2">
-                100% doanh nghiệp Pro công khai phản hồi HR, lương Net và MST xác thực.
+                Xem tin tuyển dụng, hồ sơ doanh nghiệp và trạng thái xác minh khi có dữ liệu.
               </p>
             </div>
           </div>
@@ -1693,10 +1698,10 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         <div className="viecai-card bg-white dark:bg-[#0D1424] border border-slate-200/80 dark:border-slate-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1">
           <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">HR phản hồi toàn sàn</div>
           <div className="text-base sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 leading-tight">
-            91,8% · &lt;16h
+            {demoCatalog ? "91,8% · <16h (mẫu)" : "Chưa có số liệu"}
           </div>
           <div className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
-            Cơ chế Anti-Ghosting tự nhắc HR phản hồi
+            Chưa có số liệu phản hồi đã xác minh toàn sàn
           </div>
         </div>
 
@@ -1793,8 +1798,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               <span className="font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">
                 {visibleJobs.length}/{filteredJobs.length}
               </span>{' '}
-              vị trí xác thực
-              <span className="hidden sm:inline"> · Mạng lưới {companies.length} doanh nghiệp xác thực MST trên ViecAi.asia</span>
+              tin tuyển dụng
+              <span className="hidden sm:inline"> · {quickCounts.verified} tin thuộc doanh nghiệp xác thực MST trong danh mục hiện có</span>
             </p>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2">
               <button
@@ -1954,11 +1959,11 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
             <div className="min-w-0">
               <div className="text-[11px] sm:text-xs font-bold text-slate-900 dark:text-white leading-snug">
                 {autoMatchLocal
-                  ? `Đang tự động Matching & phân bổ đến ${distributionSummary.matchedEmployersCount} NTD Pro (${distributionSummary.matchedJobsCount} việc khớp cao)`
+                  ? `Gợi ý nội bộ: ${distributionSummary.matchedEmployersCount} nhà tuyển dụng (${distributionSummary.matchedJobsCount} gợi ý việc làm). Chưa gửi hồ sơ.`
                   : 'Đang tạm dừng tự động phân bổ hồ sơ đến Nhà tuyển dụng'}
               </div>
               <div className="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                {distributionSummary.topMatchedJobs.length > 0
+                {userProfile && distributionSummary.topMatchedJobs.length > 0
                   ? `Đề xuất ưu tiên: ${distributionSummary.topMatchedJobs
                       .map((m) => `${m.job.companyName} (${m.score}%)`)
                       .join(' · ')}`
@@ -2187,6 +2192,12 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
             >
               Xóa toàn bộ bộ lọc
             </button>
+            {hasMoreServerJobs && onLoadMoreServerJobs && (
+              <button type="button" onClick={onLoadMoreServerJobs} disabled={loadingMoreServerJobs}
+                className="block mx-auto px-4 py-2 border rounded-lg text-xs font-semibold disabled:opacity-60">
+                {loadingMoreServerJobs ? 'Đang tải…' : 'Tải thêm tin chính thức từ máy chủ'}
+              </button>
+            )}
           </div>
         ) : layoutMode === 'split' ? (
           /* SPLIT-PANE WORKSPACE */
@@ -2198,7 +2209,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 const isSelected = selectedJob?.id === job.id;
                 const isApplied = appliedJobIds.has(job.id);
                 const isCompared = compareIds.includes(job.id);
-                const meta = getJobTransparency(job);
+                const meta = getJobTransparency(job, demoCatalog);
 
                 return (
                   <article
@@ -2300,10 +2311,10 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 text-slate-600 dark:text-slate-400 font-mono tabular-nums">
                         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
                           <Clock className="w-3 h-3" />
-                          HR {meta.responseRate}% (~{meta.avgHours}h)
+                          {meta.responseRate === null ? "HR: chưa có số liệu" : `HR ${meta.responseRate}% (mẫu)`}
                         </span>
                         <span aria-hidden="true" className="hidden sm:inline">·</span>
-                        <span className="hidden sm:inline">+{meta.marketDelta}% thị trường</span>
+                        <span className="hidden sm:inline">{meta.marketDelta === null ? "Chưa có so sánh thị trường" : `${meta.marketDelta}% (mẫu)`}</span>
                         {rec && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -2392,7 +2403,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
               const rec = aiRecs[job.id];
               const isApplied = appliedJobIds.has(job.id);
               const isCompared = compareIds.includes(job.id);
-              const meta = getJobTransparency(job);
+              const meta = getJobTransparency(job, demoCatalog);
               return (
                 <article
                   key={job.id}
@@ -2442,7 +2453,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                       <span>{WORK_MODE_LABELS[job.workMode]}</span>
                       <span aria-hidden="true">·</span>
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                        HR phản hồi {meta.responseRate}% (~{meta.avgHours}h)
+                        {meta.responseRate === null ? "HR: chưa có số liệu" : `HR ${meta.responseRate}% (mẫu)`}
                       </span>
                       {(() => {
                         const dl = getJobDeadlineInfo(job.deadline);
@@ -2575,13 +2586,13 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3">
           <div>
             <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-              Top Công ty Pro · Xác thực MST
+              Doanh nghiệp trong danh mục
             </p>
             <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white mt-0.5">
-              Nhà tuyển dụng hàng đầu đang mở vị trí
+              Khám phá nhà tuyển dụng
             </h2>
             <p className="hidden sm:block text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              Khám phá không gian văn phòng thực tế, đánh giá nhân sự nội bộ và cam kết tốc độ phản hồi HR
+              Xem hồ sơ và tin đăng của doanh nghiệp; trạng thái xác minh được hiển thị riêng.
             </p>
           </div>
           {companies[0] && (
@@ -2608,14 +2619,14 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 className="aspect-[16/10]"
                 showBrandOverlay
               >
-                {comp.taxVerified && (
+                {comp.taxVerified === true && (
                   <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-[#090E1A]/85 text-amber-400 text-[9px] sm:text-[10px] font-bold tracking-wider border border-amber-400/30">
                     PRO
                   </span>
                 )}
                 <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold font-mono tabular-nums text-white drop-shadow-sm">
                   <Star className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-amber-400 text-amber-400" />
-                  {comp.rating.toFixed(1)}
+                  {comp.rating > 0 ? comp.rating.toFixed(1) : "Chưa có đánh giá"}
                 </span>
               </CompanyVisualCover>
               <div className="p-2.5 sm:p-4 space-y-1 sm:space-y-1.5">
@@ -2624,8 +2635,8 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{comp.industry}</div>
                 <div className="flex items-center justify-between pt-2 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums border-t border-slate-100 dark:border-slate-800/80">
-                  <span className="font-bold text-blue-700 dark:text-blue-400">{comp.openJobsCount} vị trí mở</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">HR phản hồi nhanh</span>
+                  <span className="font-bold text-blue-700 dark:text-blue-400">{activeJobs.filter(j => j.companyId === comp.id).length} tin trong danh mục</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{comp.taxVerified === true ? "MST đã xác thực" : "Chưa xác thực MST"}</span>
                 </div>
               </div>
             </button>
@@ -2721,17 +2732,17 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                     <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">Ước tính thực nhận (Net)</td>
                     {comparedJobs.map((job) => (
                       <td key={job.id} className="py-3 px-4 font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
-                        {getJobTransparency(job).estNetLabel}
+                        {getJobTransparency(job, demoCatalog).estNetLabel}
                       </td>
                     ))}
                   </tr>
                   <tr>
                     <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">So với mặt bằng thị trường</td>
                     {comparedJobs.map((job) => {
-                      const d = getJobTransparency(job).marketDelta;
+                      const d = getJobTransparency(job, demoCatalog).marketDelta;
                       return (
                         <td key={job.id} className="py-3 px-4 font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                          {d >= 0 ? `Cao hơn +${d}%` : `${d}%`}
+                          {d === null ? "Chưa có số liệu" : `${d}% (mẫu)`}
                         </td>
                       );
                     })}
@@ -2739,10 +2750,10 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
                   <tr>
                     <td className="py-3 pr-4 font-semibold text-slate-700 dark:text-slate-300">HR phản hồi (Anti-Ghosting)</td>
                     {comparedJobs.map((job) => {
-                      const m = getJobTransparency(job);
+                      const m = getJobTransparency(job, demoCatalog);
                       return (
                         <td key={job.id} className="py-3 px-4 font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                          {m.responseRate}% · Trung bình ~{m.avgHours}h
+                          {m.responseRate === null ? "Chưa có số liệu" : `${m.responseRate}% (mẫu)`}
                         </td>
                       );
                     })}
@@ -2816,6 +2827,7 @@ export const JobsPortalView: React.FC<JobsPortalViewProps> = ({
 
       {/* Swipe-to-Apply Mobile Deck Modal */}
       <JobSwipeDeckModal
+        demoCatalog={demoCatalog}
         open={swipeOpen}
         jobs={filteredJobs.length > 0 ? filteredJobs : jobs}
         userProfile={userProfile}

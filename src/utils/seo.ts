@@ -1,3 +1,4 @@
+import { actualJobDate } from './catalogTrust';
 import type { Job } from '../types';
 
 const DEFAULT_TITLE = 'ViecAi.asia — Nền tảng Tuyển dụng & Việc làm AI hàng đầu Việt Nam';
@@ -35,7 +36,7 @@ function setCanonicalUrl(url: string): void {
 export function buildJobPostingJsonLd(job: Job, baseUrl = 'https://viecai.asia'): Record<string, unknown> {
   const canonicalUrl = `${baseUrl.replace(/\/+$/, '')}/?job=${encodeURIComponent(job.id)}`;
   const validThrough = job.deadline || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const posted = new Date(Date.now() - (job.postedDaysAgo || 1) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const posted = (actualJobDate(job.createdAt) || new Date(Date.now() - (job.postedDaysAgo || 1) * 24 * 60 * 60 * 1000)).toISOString().slice(0, 10);
 
   return {
     '@context': 'https://schema.org/',

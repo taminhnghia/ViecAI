@@ -24,7 +24,6 @@ import {
   startAfter,
   updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   Bell,
@@ -114,13 +113,24 @@ import { CompanyVisualCover } from './components/CompanyVisual';
 import { V32HubTab, V32PlatformHubModal } from './components/V32PlatformHubModal';
 import { createPayOSOrder } from './services/aiService';
 import { applyJobSeoMetadata } from './utils/seo';
+import { createCatalogTrust, hasVerifiedJobSeoDates, isCatalogDemoMode, isFixtureActor } from './utils/catalogTrust';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
 }
 
+const catalogTrust = createCatalogTrust({
+  jobs: SEED_JOBS,
+  companies: SEED_COMPANIES,
+  reviews: INITIAL_COMPANY_REVIEWS,
+  vault: INITIAL_INTERVIEW_VAULT,
+  analytics: INITIAL_ANALYTICS_SERIES,
+});
+
 export default function App() {
+  const demoCatalog = isCatalogDemoMode();
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>(demoCatalog ? 'ready' : 'loading');
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -204,10 +214,10 @@ export default function App() {
   const [toast, setToast] = useState<{ title: string; body: string } | null>(null);
 
   // Application Data
-  const [jobs, setJobs] = useState<Job[]>(SEED_JOBS);
-  const [companies, setCompanies] = useState<Company[]>(SEED_COMPANIES);
-  const [companyReviews, setCompanyReviews] = useState<CompanyReview[]>(INITIAL_COMPANY_REVIEWS);
-  const [interviewVault, setInterviewVault] = useState<InterviewVaultEntry[]>(INITIAL_INTERVIEW_VAULT);
+  const [jobs, setJobs] = useState<Job[]>(demoCatalog ? SEED_JOBS : []);
+  const [companies, setCompanies] = useState<Company[]>(demoCatalog ? SEED_COMPANIES : []);
+  const [companyReviews, setCompanyReviews] = useState<CompanyReview[]>(demoCatalog ? INITIAL_COMPANY_REVIEWS : []);
+  const [interviewVault, setInterviewVault] = useState<InterviewVaultEntry[]>(demoCatalog ? INITIAL_INTERVIEW_VAULT : []);
   const [userCVs, setUserCVs] = useState<CVDocument[]>([]);
   const [candidateApplications, setCandidateApplications] = useState<ApplicationRecord[]>([]);
   const [employerApplications, setEmployerApplications] = useState<ApplicationRecord[]>([]);
@@ -216,13 +226,13 @@ export default function App() {
   // Dynamic Google JobPosting JSON-LD & OpenGraph metadata for shareable job deep-links
   useEffect(() => {
     const targetId = jobFilterPreset?.selectedJobId;
-    if (view === 'jobs' && targetId) {
-      const found = jobs.find((j) => j.id === targetId) || null;
+    if (!demoCatalog && view === 'jobs' && targetId) {
+      const found = jobs.find((j) => j.id === targetId && hasVerifiedJobSeoDates(j)) || null;
       applyJobSeoMetadata(found);
       return;
     }
     applyJobSeoMetadata(null);
-  }, [view, jobFilterPreset?.selectedJobId, jobs]);
+  }, [view, jobFilterPreset?.selectedJobId, jobs, demoCatalog]);
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
@@ -236,11 +246,11 @@ export default function App() {
   // Admin CMS Data
   const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
   const [adminRecords, setAdminRecords] = useState<AdminRecord[]>([]);
-  const [adminAllJobs, setAdminAllJobs] = useState<Job[]>(SEED_JOBS);
-  const [adminAllCompanies, setAdminAllCompanies] = useState<Company[]>(SEED_COMPANIES);
+  const [adminAllJobs, setAdminAllJobs] = useState<Job[]>(demoCatalog ? SEED_JOBS : []);
+  const [adminAllCompanies, setAdminAllCompanies] = useState<Company[]>(demoCatalog ? SEED_COMPANIES : []);
   const [adminAllApps, setAdminAllApps] = useState<ApplicationRecord[]>([]);
   const [adminAllPayments, setAdminAllPayments] = useState<PaymentRecord[]>([]);
-  const [analyticsSeries, setAnalyticsSeries] = useState<AnalyticsDay[]>(INITIAL_ANALYTICS_SERIES);
+  const [analyticsSeries, setAnalyticsSeries] = useState<AnalyticsDay[]>(demoCatalog ? INITIAL_ANALYTICS_SERIES : []);
 
   const showToast = useCallback((title: string, body: string) => {
     setToast({ title, body });
@@ -251,61 +261,62 @@ export default function App() {
 
   // Load public catalog (active jobs, verified companies, published reviews, interview vault)
   const loadPublicCatalog = useCallback(async () => {
+    // Demo data is local only; do not mix it with shared Firestore records.
+    if (demoCatalog) return;
+    setCatalogStatus('loading');
     try {
       const [jobsSnap, compsSnap, revSnap, vaultSnap] = await Promise.all([
         getDocs(query(collection(db, 'jobs'), where('status', '==', 'active'), orderBy(documentId()), limit(600))),
         getDocs(query(collection(db, 'companies'), where('verified', '==', true), limit(200))),
-        getDocs(query(collection(db, 'companyReviews'), where('rating', '>=', 1), limit(40))),
+        getDocs(query(collection(db, 'companyReviews'), where('rating', '>=', 1), limit(40))).catch(() => null),
         getDocs(query(collection(db, 'interviewQuestions'), where('helpfulCount', '>=', 0), limit(40))).catch(() => null),
       ]);
 
       const dbJobs: Job[] = jobsSnap.docs.map((d) => ({
-        id: d.id,
         ...(d.data() as Omit<Job, 'id'>),
+        id: d.id,
       }));
       setJobsCursor(jobsSnap.docs.length > 0 ? jobsSnap.docs[jobsSnap.docs.length - 1] : null);
       setHasMoreJobs(jobsSnap.docs.length === 600);
       const dbComps: Company[] = compsSnap.docs.map((d) => ({
-        id: d.id,
         ...(d.data() as Omit<Company, 'id'>),
-      }));
-      const dbReviews: CompanyReview[] = revSnap.docs.map((d) => ({
         id: d.id,
-        ...(d.data() as Omit<CompanyReview, 'id'>),
       }));
-
-      const jobMap = new Map<string, Job>();
-      SEED_JOBS.forEach((j) => jobMap.set(j.id, j));
-      dbJobs.forEach((j) => jobMap.set(j.id, j));
-      setJobs(Array.from(jobMap.values()));
-
-      const compMap = new Map<string, Company>();
-      SEED_COMPANIES.forEach((c) => compMap.set(c.id, c));
-      dbComps.forEach((c) => compMap.set(c.id, c));
-      setCompanies(Array.from(compMap.values()));
-
-      const revMap = new Map<string, CompanyReview>();
-      INITIAL_COMPANY_REVIEWS.forEach((r) => revMap.set(r.id, r));
-      dbReviews.forEach((r) => revMap.set(r.id, r));
-      setCompanyReviews(Array.from(revMap.values()));
-
-      if (vaultSnap) {
-        const dbVault: InterviewVaultEntry[] = vaultSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<InterviewVaultEntry, 'id'>),
-        }));
-        const vaultMap = new Map<string, InterviewVaultEntry>();
-        INITIAL_INTERVIEW_VAULT.forEach((v) => vaultMap.set(v.id, v));
-        dbVault.forEach((v) => vaultMap.set(v.id, v));
-        setInterviewVault(Array.from(vaultMap.values()));
-      }
+      const dbReviews: CompanyReview[] = (revSnap?.docs || []).map((d) => ({
+        ...(d.data() as Omit<CompanyReview, 'id'>),
+        id: d.id,
+      })).filter((review) => !catalogTrust.isFixtureReview(review));
+      const liveCompanies = catalogTrust.publicCompanies(dbComps).map(company => {
+        // Rating is calculated from available genuine user reviews, not a fixture
+        // or an employer-provided score. zero means no visible review.
+        const reviews = dbReviews.filter(review => review.companyId === company.id);
+        return { ...company, rating: reviews.length ? reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length : 0 };
+      });
+      const liveJobs = catalogTrust.publicJobs(dbJobs, liveCompanies);
+      setJobs(liveJobs);
+      setCompanies(liveCompanies);
+      setCompanyReviews(dbReviews);
+      const dbVault: InterviewVaultEntry[] = (vaultSnap?.docs || []).map((d) => ({
+        ...(d.data() as Omit<InterviewVaultEntry, 'id'>),
+        id: d.id,
+      })).filter((entry) => !catalogTrust.isFixtureVault(entry));
+      setInterviewVault(dbVault);
+      setCatalogStatus('ready');
     } catch (err) {
+      // Fail closed; never restore bundled fixtures when the public query fails.
+      setJobs([]);
+      setCompanies([]);
+      setCompanyReviews([]);
+      setInterviewVault([]);
+      setJobsCursor(null);
+      setHasMoreJobs(false);
+      setCatalogStatus('error');
       console.error('Public catalog load note:', err);
     }
-  }, []);
+  }, [demoCatalog]);
 
   const handleLoadMoreJobsFromServer = useCallback(async () => {
-    if (!jobsCursor || loadingMoreJobs) return;
+    if (demoCatalog || !jobsCursor || loadingMoreJobs) return;
     setLoadingMoreJobs(true);
     try {
       const nextSnap = await getDocs(
@@ -318,10 +329,10 @@ export default function App() {
         )
       );
       if (nextSnap.docs.length > 0) {
-        const extra: Job[] = nextSnap.docs.map((d) => ({
-          id: d.id,
+        const extra: Job[] = catalogTrust.publicJobs(nextSnap.docs.map((d) => ({
           ...(d.data() as Omit<Job, 'id'>),
-        }));
+          id: d.id,
+        })), companies);
         setJobs((prev) => {
           const map = new Map<string, Job>();
           prev.forEach((j) => map.set(j.id, j));
@@ -336,10 +347,14 @@ export default function App() {
     } finally {
       setLoadingMoreJobs(false);
     }
-  }, [jobsCursor, loadingMoreJobs]);
+  }, [jobsCursor, loadingMoreJobs, demoCatalog, companies]);
 
   const handleExtendJobDeadline = useCallback(
     async (job: Job, nextDeadline: string) => {
+      if (demoCatalog || catalogTrust.isFixtureJob(job)) {
+        showToast('Dữ liệu minh hoạ', 'Không cập nhật hạn tin mẫu trên máy chủ.');
+        return;
+      }
       try {
         await updateDoc(doc(db, 'jobs', job.id), {
           deadline: nextDeadline,
@@ -353,7 +368,7 @@ export default function App() {
         handleFirestoreError(err, OperationType.UPDATE, `jobs/${job.id}`);
       }
     },
-    [showToast]
+    [showToast, demoCatalog]
   );
 
   useEffect(() => {
@@ -590,7 +605,7 @@ export default function App() {
 
   // Admin CMS data loader (strictly gated on isAdmin)
   const loadAdminData = useCallback(async () => {
-    if (!isAdmin || !firebaseUser?.uid) return;
+    if (demoCatalog || !isAdmin || !firebaseUser?.uid) return;
     try {
       const [uSnap, admSnap, jSnap, cSnap, appSnap, paySnap, anSnap] = await Promise.all([
         getDocs(query(collection(db, 'users'), limit(100))),
@@ -607,17 +622,10 @@ export default function App() {
         admSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminRecord, 'id'>) }))
       );
 
-      const jobMap = new Map<string, Job>();
-      SEED_JOBS.forEach((j) => jobMap.set(j.id, j));
-      jSnap.docs.forEach((d) => jobMap.set(d.id, { id: d.id, ...(d.data() as Omit<Job, 'id'>) }));
-      setAdminAllJobs(Array.from(jobMap.values()));
-
-      const compMap = new Map<string, Company>();
-      SEED_COMPANIES.forEach((c) => compMap.set(c.id, c));
-      cSnap.docs.forEach((d) =>
-        compMap.set(d.id, { id: d.id, ...(d.data() as Omit<Company, 'id'>) })
-      );
-      setAdminAllCompanies(Array.from(compMap.values()));
+      // Keep genuine DB records and legacy imports visible for moderation.
+      // Do not introduce fixtures; legacy imports are marked for review in CMS.
+      setAdminAllJobs(jSnap.docs.map(d => ({ ...(d.data() as Omit<Job, 'id'>), id: d.id })));
+      setAdminAllCompanies(cSnap.docs.map(d => ({ ...(d.data() as Omit<Company, 'id'>), id: d.id })));
 
       setAdminAllApps(
         appSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ApplicationRecord, 'id'>) }))
@@ -626,15 +634,14 @@ export default function App() {
         paySnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) }))
       );
 
-      if (anSnap.docs.length > 0) {
-        setAnalyticsSeries(
-          anSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AnalyticsDay, 'id'>) }))
-        );
-      }
+      setAnalyticsSeries(
+        anSnap.docs.map((d) => ({ ...(d.data() as Omit<AnalyticsDay, 'id'>), id: d.id }))
+          .filter(day => !catalogTrust.isFixtureAnalytics(day))
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'admin-cms');
     }
-  }, [isAdmin, firebaseUser?.uid]);
+  }, [isAdmin, firebaseUser?.uid, demoCatalog]);
 
   useEffect(() => {
     if (isAdmin && view === 'admin') {
@@ -721,7 +728,8 @@ export default function App() {
       aiMissingSkills: string[];
     }
   ) => {
-    if (!firebaseUser || !userProfile) return;
+    if (demoCatalog || catalogTrust.isFixtureJob(job)) throw new Error('Tin minh hoạ không nhận hồ sơ thật.');
+    if (!firebaseUser || !userProfile) throw new Error('Đăng nhập để gửi hồ sơ chính thức.');
     const appId = makeSafeId('app');
     const docData = {
       jobId: job.id,
@@ -835,6 +843,10 @@ export default function App() {
   };
 
   const handleStartChat = async (job: Job) => {
+    if (demoCatalog || catalogTrust.isFixtureJob(job)) {
+      showToast('Tin minh hoạ', 'Không mở cuộc trò chuyện thật với doanh nghiệp mẫu.');
+      return;
+    }
     if (!firebaseUser || !userProfile) {
       setModalMode('auth');
       return;
@@ -867,6 +879,7 @@ export default function App() {
   };
 
   const handleStartChatFromApplication = async (app: ApplicationRecord) => {
+    if (demoCatalog || isFixtureActor(app.employerId) || SEED_JOBS.some(job => job.id === app.jobId)) return;
     if (!firebaseUser || !userProfile) return;
     const rawId = `thread_${app.jobId}_${app.candidateId}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
     const threadRef = doc(db, 'chatThreads', rawId);
@@ -896,6 +909,10 @@ export default function App() {
   };
 
   const handleSendMessage = async (thread: ChatThread, text: string) => {
+    if (demoCatalog || isFixtureActor(thread.employerId) || SEED_JOBS.some(job => job.id === thread.jobId)) {
+      showToast('Tin minh hoạ', 'Không gửi tin nhắn thật cho dữ liệu mẫu.');
+      return;
+    }
     if (!firebaseUser || !userProfile) return;
     const msgId = makeSafeId('msg');
     const isCandidate = thread.candidateId === firebaseUser.uid;
@@ -930,6 +947,7 @@ export default function App() {
   };
 
   const handlePostJob = async (jobData: Omit<Job, 'id' | 'createdAt' | 'updatedAt'>) => {
+    if (demoCatalog || SEED_COMPANIES.some(company => company.id === jobData.companyId)) throw new Error('Không đăng tin thật từ danh mục minh hoạ.');
     if (!firebaseUser) return;
     const activeCount = employerJobs.filter((j) => j.status === 'active').length;
     const snap = evaluateEmployerPackage(userProfile, activeCount, isAdmin);
@@ -1060,6 +1078,7 @@ export default function App() {
   const handleSubmitReview = async (
     payload: Omit<CompanyReview, 'id' | 'authorId' | 'createdAt'>
   ) => {
+    if (demoCatalog || SEED_COMPANIES.some(company => company.id === payload.companyId)) throw new Error('Không gửi đánh giá thật cho dữ liệu minh hoạ.');
     if (!firebaseUser) return;
     const revId = makeSafeId('rev');
     const docData = {
@@ -1079,6 +1098,7 @@ export default function App() {
   const handleSubmitInterviewVault = async (
     payload: Omit<InterviewVaultEntry, 'id' | 'authorId' | 'createdAt'>
   ) => {
+    if (demoCatalog || SEED_COMPANIES.some(company => company.id === payload.companyId)) throw new Error('Không gửi dữ liệu thật cho danh mục minh hoạ.');
     if (!firebaseUser) return;
     const entryId = makeSafeId('ivault');
     const docData = {
@@ -1101,6 +1121,7 @@ export default function App() {
     candidateContact: string;
     note: string;
   }) => {
+    if (demoCatalog || catalogTrust.isFixtureJob(payload.job)) throw new Error('Không gửi giới thiệu thật cho tin minh hoạ.');
     if (!firebaseUser || !userProfile) return;
     const refId = makeSafeId('ref');
     const record: Omit<ReferralRecord, 'id' | 'createdAt'> = {
@@ -1277,73 +1298,36 @@ export default function App() {
 
   // ==================== ADMIN CMS ACTIONS ====================
 
-  const handleSeedFirestoreData = async () => {
-    if (!isAdmin || !firebaseUser) return;
-    try {
-      const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
-      for (const comp of SEED_COMPANIES) {
-        const { id, ...rest } = comp;
-        ops.push({
-          ref: doc(db, 'companies', id),
-          data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        });
-      }
-      for (const job of SEED_JOBS) {
-        const { id, ...rest } = job;
-        ops.push({
-          ref: doc(db, 'jobs', id),
-          data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-        });
-      }
-      for (let i = 0; i < INITIAL_ANALYTICS_SERIES.length; i++) {
-        const day = INITIAL_ANALYTICS_SERIES[i];
-        ops.push({
-          ref: doc(db, 'siteAnalytics', `day_${i + 1}`),
-          data: {
-            dateLabel: day.dateLabel,
-            visits: day.visits,
-            uniqueVisitors: day.uniqueVisitors,
-            applications: day.applications,
-            revenueVnd: day.revenueVnd,
-            conversionRate: day.conversionRate,
-            updatedAt: serverTimestamp(),
-          },
-        });
-      }
-      for (let i = 0; i < ops.length; i += 300) {
-        const batch = writeBatch(db);
-        for (const op of ops.slice(i, i + 300)) {
-          batch.set(op.ref, op.data);
-        }
-        await batch.commit();
-      }
-      await Promise.all([loadPublicCatalog(), loadAdminData()]);
-      showToast(
-        'Đã đồng bộ Firestore',
-        `Đã lưu ${SEED_COMPANIES.length} công ty, ${SEED_JOBS.length} việc làm thật & dữ liệu phân tích.`
-      );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'admin-seed');
-    }
+  const handleResetDemoCatalog = async () => {
+    if (!demoCatalog || !isAdmin) return;
+    // Only reset local demo state; never write bundled data to Firestore.
+    setJobs(SEED_JOBS);
+    setCompanies(SEED_COMPANIES);
+    setCompanyReviews(INITIAL_COMPANY_REVIEWS);
+    setInterviewVault(INITIAL_INTERVIEW_VAULT);
+    setAdminAllJobs(SEED_JOBS);
+    setAdminAllCompanies(SEED_COMPANIES);
+    setAnalyticsSeries(INITIAL_ANALYTICS_SERIES);
+    showToast('Đã đặt lại bảng minh hoạ', 'Chỉ dữ liệu mẫu trong bộ nhớ, không đồng bộ Firestore.');
   };
 
   const handleUpdateJobStatus = async (job: Job, status: Job['status']) => {
     if (!isAdmin) return;
+    if (demoCatalog) {
+      setAdminAllJobs(prev => prev.map(j => j.id === job.id ? { ...j, status } : j));
+      setJobs(prev => prev.map(j => j.id === job.id ? { ...j, status } : j));
+      return;
+    }
+    if (catalogTrust.isFixtureJob(job)) {
+      showToast('Cần rà soát nguồn', 'Tin mẫu cũ vẫn được lưu để rà soát; không tự công bố lại.');
+      return;
+    }
     try {
+      // Moderation updates only existing DB documents; no seed fallback create.
       const ref = doc(db, 'jobs', job.id);
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
-        await updateDoc(ref, { status, updatedAt: serverTimestamp() });
-      } else {
-        const { id, ...rest } = job;
-        await setDoc(ref, {
-          ...rest,
-          status,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      setAdminAllJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, status } : j)));
+      if (!(await getDoc(ref)).exists()) throw new Error('Không tìm thấy tin tuyển dụng trong cơ sở dữ liệu.');
+      await updateDoc(ref, { status, updatedAt: serverTimestamp() });
+      setAdminAllJobs(prev => prev.map(j => j.id === job.id ? { ...j, status } : j));
       await loadPublicCatalog();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `jobs/${job.id}`);
@@ -1353,30 +1337,23 @@ export default function App() {
   const handleToggleCompanyVerified = async (company: Company) => {
     if (!isAdmin) return;
     const nextVerified = !company.verified;
+    if (demoCatalog) {
+      const update = (prev: Company[]) => prev.map(c => c.id === company.id ? { ...c, verified: nextVerified, taxVerified: nextVerified } : c);
+      setAdminAllCompanies(update);
+      setCompanies(update);
+      return;
+    }
+    if (catalogTrust.isFixtureCompany(company)) {
+      showToast('Cần rà soát nguồn', 'Hồ sơ mẫu cũ được giữ lại; cần xác minh độc lập trước khi công bố.');
+      return;
+    }
     try {
       const ref = doc(db, 'companies', company.id);
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
-        await updateDoc(ref, {
-          verified: nextVerified,
-          taxVerified: nextVerified,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        const { id, ...rest } = company;
-        await setDoc(ref, {
-          ...rest,
-          verified: nextVerified,
-          taxVerified: nextVerified,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      setAdminAllCompanies((prev) =>
-        prev.map((c) =>
-          c.id === company.id ? { ...c, verified: nextVerified, taxVerified: nextVerified } : c
-        )
-      );
+      if (!(await getDoc(ref)).exists()) throw new Error('Không tìm thấy doanh nghiệp trong cơ sở dữ liệu.');
+      await updateDoc(ref, {
+        verified: nextVerified, taxVerified: nextVerified, updatedAt: serverTimestamp(),
+      });
+      setAdminAllCompanies(prev => prev.map(c => c.id === company.id ? { ...c, verified: nextVerified, taxVerified: nextVerified } : c));
       await loadPublicCatalog();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `companies/${company.id}`);
@@ -1640,7 +1617,7 @@ export default function App() {
   };
 
   const handlePushExpirySummaryToAdmin = async (summaryText: string) => {
-    if (!isAdmin || !firebaseUser) return;
+    if (demoCatalog || !isAdmin || !firebaseUser) return;
     await pushNotification({
       userId: firebaseUser.uid,
       title: 'Cảnh báo Gói Nhà tuyển dụng sắp/đã hết hạn',
@@ -1653,7 +1630,7 @@ export default function App() {
 
   // Auto-detect expiring/expired employer packages on Admin login and push alert once per session
   useEffect(() => {
-    if (!isAdmin || !firebaseUser || adminUsers.length === 0) return;
+    if (demoCatalog || !isAdmin || !firebaseUser || adminUsers.length === 0) return;
     const sessionKey = `viecai-admin-expiry-checked-${firebaseUser.uid}`;
     try {
       if (sessionStorage.getItem(sessionKey)) return;
@@ -1691,7 +1668,7 @@ export default function App() {
       });
       showToast(`Cảnh báo Admin: ${alerts.length} gói NTD sắp/đã hết hạn`, msg);
     }
-  }, [isAdmin, firebaseUser, adminUsers, adminAllJobs, pushNotification, showToast]);
+  }, [isAdmin, firebaseUser, adminUsers, adminAllJobs, pushNotification, showToast, demoCatalog]);
 
   const markNotificationRead = async (item: NotificationItem) => {
     if (item.linkTab) {
@@ -1728,18 +1705,18 @@ export default function App() {
   const featuredMenuCompanies = useMemo(() => {
     return companies.slice(0, 4).map((comp) => {
       const compJobs = jobs.filter((j) => j.status === 'active' && j.companyId === comp.id);
-      const avgResponse = compJobs.length
-        ? Math.round(compJobs.reduce((acc, j) => acc + (j.responseRatePct ?? 92), 0) / compJobs.length)
-        : 93;
-      const maxSalary = compJobs.length ? Math.max(...compJobs.map((j) => j.salaryMax)) : 65;
+      const avgResponse = demoCatalog && compJobs.length
+        ? Math.round(compJobs.reduce((acc, j) => acc + (j.responseRatePct ?? 0), 0) / compJobs.length)
+        : null;
+      const maxSalary = compJobs.length ? Math.max(...compJobs.map((j) => j.salaryMax)) : null;
       return {
         ...comp,
-        liveOpenCount: Math.max(comp.openJobsCount, compJobs.length),
+        liveOpenCount: compJobs.length,
         avgResponse,
         maxSalary,
       };
     });
-  }, [companies, jobs]);
+  }, [companies, jobs, demoCatalog]);
 
   const handleCommandNavigate = (targetView: AppView, subAction?: string) => {
     setView(targetView);
@@ -1828,11 +1805,11 @@ export default function App() {
                                     className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-white dark:hover:bg-slate-800/80 transition-colors cursor-pointer group"
                                   >
                                     <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-blue-700 dark:group-hover:text-blue-400 flex items-center justify-between">
-                                      <span>Top Công ty Pro đang tuyển</span>
+                                      <span>Danh mục doanh nghiệp đang tuyển</span>
                                       <span className="text-[10px] font-mono font-bold text-amber-600 dark:text-amber-400">PRO</span>
                                     </div>
                                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                      100% xác thực MST · Cam kết HR phản hồi nhanh
+                                      Xem hồ sơ doanh nghiệp và trạng thái MST
                                     </p>
                                   </button>
 
@@ -1946,7 +1923,7 @@ export default function App() {
                                         </span>
                                         <span className="inline-flex items-center gap-0.5 text-[11px] font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 shrink-0">
                                           <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                                          {comp.rating.toFixed(1)}
+                                          {comp.rating > 0 ? comp.rating.toFixed(1) : "Chưa có đánh giá"}
                                         </span>
                                       </div>
                                       <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -1959,11 +1936,11 @@ export default function App() {
                                         <span className="text-slate-300 dark:text-slate-700">·</span>
                                         <span className="text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
                                           <Clock className="w-3 h-3" />
-                                          HR {comp.avgResponse}%
+                                          {comp.avgResponse === null ? "HR: chưa có số liệu" : `HR ${comp.avgResponse}% (mẫu)`}
                                         </span>
                                         <span className="text-slate-300 dark:text-slate-700">·</span>
                                         <span className="text-slate-600 dark:text-slate-300">
-                                          tới {comp.maxSalary}Tr
+                                          {comp.maxSalary === null ? "Chưa có tin mở" : `tới ${comp.maxSalary}Tr`}
                                         </span>
                                       </div>
                                     </div>
@@ -2591,8 +2568,20 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="viecai-main flex-1 max-w-7xl w-full mx-auto px-2.5 sm:px-6 py-2.5 sm:py-6 lg:py-8">
+        {demoCatalog ? (
+          <div role="status" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-950">
+            BẢN TRẢI NGHIỆM · Tin, doanh nghiệp, điểm số và KPI minh hoạ, không phải dữ liệu tuyển dụng đã xác thực. Không gửi hồ sơ hoặc đồng bộ dữ liệu mẫu thật.
+          </div>
+        ) : catalogStatus === 'error' && (view === 'jobs' || view === 'companies') ? (
+          <div role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-950">
+            Không tải được danh mục chính thức. Dữ liệu mẫu không được hiển thị thay thế. <button onClick={loadPublicCatalog} className="underline">Thử lại</button>
+          </div>
+        ) : catalogStatus === 'loading' && (view === 'jobs' || view === 'companies') ? (
+          <div role="status" className="mb-3 text-sm">Đang tải danh mục chính thức…</div>
+        ) : null}
         {view === 'jobs' && (
           <JobsPortalView
+            demoCatalog={demoCatalog}
             jobs={jobs}
             companies={companies}
             userProfile={userProfile}
@@ -2660,6 +2649,7 @@ export default function App() {
 
         {view === 'companies' && (
           <CompanyBoothsView
+            demoCatalog={demoCatalog}
             companies={companies}
             jobs={jobs}
             reviews={companyReviews}
@@ -2694,6 +2684,7 @@ export default function App() {
 
         {view === 'tools' && (
           <CareerToolsView
+            companies={companies}
             userProfile={userProfile}
             candidateApplications={candidateApplications}
             interviewSchedules={candidateInterviews}
@@ -2759,6 +2750,9 @@ export default function App() {
 
         {view === 'admin' && (
           <AdminCMSView
+            demoCatalog={demoCatalog}
+            isFixtureJob={catalogTrust.isFixtureJob}
+            isFixtureCompany={catalogTrust.isFixtureCompany}
             isAdmin={isAdmin}
             analytics={analyticsSeries}
             allUsers={adminUsers}
@@ -2767,7 +2761,7 @@ export default function App() {
             allCompanies={adminAllCompanies}
             allApplications={adminAllApps}
             allPayments={adminAllPayments}
-            onSeedFirestoreData={handleSeedFirestoreData}
+            onResetDemoCatalog={handleResetDemoCatalog}
             onUpdateJobStatus={handleUpdateJobStatus}
             onToggleCompanyVerified={handleToggleCompanyVerified}
             onGrantAdmin={handleGrantAdmin}
