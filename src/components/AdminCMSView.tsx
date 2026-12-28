@@ -55,6 +55,9 @@ import {
 import { VatInvoiceModal } from './VatInvoiceModal';
 
 interface AdminCMSViewProps {
+  demoCatalog: boolean;
+  isFixtureJob: (job: Job) => boolean;
+  isFixtureCompany: (company: Company) => boolean;
   isAdmin: boolean;
   analytics: AnalyticsDay[];
   allUsers: UserProfile[];
@@ -63,7 +66,7 @@ interface AdminCMSViewProps {
   allCompanies: Company[];
   allApplications: ApplicationRecord[];
   allPayments: PaymentRecord[];
-  onSeedFirestoreData: () => Promise<void>;
+  onResetDemoCatalog: () => Promise<void>;
   onUpdateJobStatus: (job: Job, status: Job['status']) => Promise<void>;
   onToggleCompanyVerified: (company: Company) => Promise<void>;
   onGrantAdmin: (payload: {
@@ -143,6 +146,9 @@ function buildDemoEmployers(): UserProfile[] {
 }
 
 export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
+  demoCatalog,
+  isFixtureJob,
+  isFixtureCompany,
   isAdmin,
   analytics,
   allUsers,
@@ -151,7 +157,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
   allCompanies,
   allApplications,
   allPayments,
-  onSeedFirestoreData,
+  onResetDemoCatalog,
   onUpdateJobStatus,
   onToggleCompanyVerified,
   onGrantAdmin,
@@ -196,12 +202,11 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
 
   const employerAccounts = useMemo(() => {
     const taggedReal = realEmployers.map((u) => ({ user: u, isDemo: false }));
-    if (taggedReal.length >= 2) return taggedReal;
+    if (!demoCatalog) return taggedReal;
     return [
-      ...taggedReal,
       ...demoEmployers.map((u) => ({ user: u, isDemo: true })),
     ];
-  }, [realEmployers, demoEmployers]);
+  }, [realEmployers, demoEmployers, demoCatalog]);
 
   const evaluatedEmployers = useMemo(() => {
     return employerAccounts.map(({ user, isDemo }) => {
@@ -309,7 +314,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
   const handleSeed = async () => {
     setSeeding(true);
     try {
-      await onSeedFirestoreData();
+      await onResetDemoCatalog();
       setSeedDone(true);
     } finally {
       setSeeding(false);
@@ -512,15 +517,15 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2 sm:gap-2.5">
-          <button
+          {demoCatalog && <button
             type="button"
             onClick={handleSeed}
             disabled={seeding}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Database className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-            {seeding ? 'Đang đồng bộ...' : seedDone ? 'Đã đồng bộ dữ liệu mẫu' : 'Đồng bộ danh mục mẫu'}
-          </button>
+            {seeding ? 'Đang đặt lại...' : seedDone ? 'Đã đặt lại dữ liệu mẫu trong bộ nhớ' : 'Đặt lại danh mục minh hoạ'}
+          </button>}
 
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg overflow-x-auto no-scrollbar sm:flex-wrap max-w-full">
             {(
@@ -570,14 +575,14 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
           <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
             {totals.visits.toLocaleString('vi-VN')}
           </div>
-          <div className="text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">+18,4% tuần trước</div>
+          <div className="text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">{analytics.length ? "Dữ liệu đang có" : "Chưa có thống kê"}</div>
         </div>
         <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1">
           <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">Tổng ứng tuyển</div>
           <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
             {totals.liveApps.toLocaleString('vi-VN')}
           </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">Tin đang mở: {allJobs.length}</div>
+          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">Tin đang mở: {allJobs.filter(j => j.status === "active" && (demoCatalog || !isFixtureJob(j))).length}</div>
         </div>
         <div className="bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-4 space-y-0.5 sm:space-y-1">
           <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">Chuyển đổi nộp CV</div>
@@ -1032,7 +1037,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {allJobs.map((job) => (
                     <tr key={job.id}>
-                      <td className="py-3 pr-4 font-semibold text-slate-900 dark:text-white">{job.title}</td>
+                      <td className="py-3 pr-4 font-semibold text-slate-900 dark:text-white">{job.title}{!demoCatalog && isFixtureJob(job) && <span className="block text-xs text-amber-700">Dữ liệu mẫu cũ — ẩn công khai, cần xác minh nguồn</span>}</td>
                       <td className="py-3 pr-4 text-xs text-slate-600 dark:text-slate-400">{job.companyName}</td>
                       <td className="py-3 pr-4 font-mono tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
                         {job.salaryLabel}
@@ -1041,6 +1046,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                       <td className="py-3 text-right">
                         <select
                           value={job.status}
+                          disabled={!demoCatalog && isFixtureJob(job)}
                           onChange={(e) => onUpdateJobStatus(job, e.target.value as Job['status'])}
                           className="px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md bg-white dark:bg-[#090E1A] text-slate-800 dark:text-slate-200"
                         >
@@ -1068,7 +1074,7 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                   className="p-4 border border-slate-200 dark:border-slate-800 rounded-xl flex items-center justify-between gap-4"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{c.name}</div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{c.name}</div>{!demoCatalog && isFixtureCompany(c) && <div className="text-xs text-amber-700">Dữ liệu mẫu cũ — ẩn công khai, cần xác minh nguồn</div>}
                     <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                       {c.industry} · {c.location}
                     </div>
@@ -1081,13 +1087,14 @@ export const AdminCMSView: React.FC<AdminCMSViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleCompanyVerified(c)}
+                    disabled={!demoCatalog && isFixtureCompany(c)}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg border shrink-0 cursor-pointer ${
                       c.verified
                         ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
                         : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    {c.verified ? 'Đã duyệt MST & Gian hàng' : 'Duyệt MST & Xác thực'}
+                    {!demoCatalog && isFixtureCompany(c) ? 'Cần rà soát nguồn' : c.verified && c.taxVerified ? 'Đã duyệt MST & Gian hàng' : 'Duyệt MST & Xác thực'}
                   </button>
                 </div>
               ))}
